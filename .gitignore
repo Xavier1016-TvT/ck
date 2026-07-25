@@ -1,0 +1,27 @@
+# dependencies
+**/node_modules/
+
+# env & local data
+**/.env
+**/data/
+**/*.db
+**/*.db-journal
+**/*.log
+
+# build
+**/dist/
+**/dist-ssr/
+
+# temp / OS
+**/*.tmp.xlsx
+**/~$*
+**/.DS_Store
+**/Thumbs.db
+.idea/
+.vscode/
+*.suo
+*.sw?
+
+# python cache
+**/__pycache__/
+**/*.pyc
