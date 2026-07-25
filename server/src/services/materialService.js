@@ -13,14 +13,14 @@ function mapMaterial(row) {
     materialCode: row.material_code,
     materialName: row.material_name,
     spec: row.spec,
+    package: row.package ?? null,
     category: row.category,
     categoryLabel: getCategoryLabel(row.category),
     subcategory: row.subcategory,
-    unit: row.unit,
-    manufacturer: row.manufacturer,
-    mpn: row.mpn,
-    minStock: row.min_stock,
+    brand: row.manufacturer ?? null,
     remark: row.remark,
+    unit: row.unit,
+    minStock: row.min_stock,
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -39,28 +39,32 @@ function normalizePayload(body, { partial = false } = {}) {
   if (!partial || body.spec !== undefined) {
     data.spec = body.spec != null ? String(body.spec).trim() : null;
   }
+  if (!partial || body.package !== undefined) {
+    data.package = body.package != null ? String(body.package).trim() : null;
+  }
   if (!partial || body.category !== undefined) {
     data.category = body.category;
   }
   if (!partial || body.subcategory !== undefined) {
-    data.subcategory = body.subcategory != null && body.subcategory !== ''
-      ? String(body.subcategory).trim()
-      : null;
+    data.subcategory =
+      body.subcategory != null && body.subcategory !== ''
+        ? String(body.subcategory).trim()
+        : null;
   }
-  if (!partial || body.unit !== undefined) {
-    data.unit = String(body.unit || 'PCS').trim() || 'PCS';
-  }
-  if (!partial || body.manufacturer !== undefined) {
-    data.manufacturer = body.manufacturer != null ? String(body.manufacturer).trim() : null;
-  }
-  if (!partial || body.mpn !== undefined) {
-    data.mpn = body.mpn != null ? String(body.mpn).trim() : null;
-  }
-  if (!partial || body.minStock !== undefined) {
-    data.min_stock = Number(body.minStock ?? 0);
+  // 品牌：兼容 brand / manufacturer
+  if (!partial || body.brand !== undefined || body.manufacturer !== undefined) {
+    const brand = body.brand !== undefined ? body.brand : body.manufacturer;
+    data.manufacturer = brand != null && brand !== '' ? String(brand).trim() : null;
   }
   if (!partial || body.remark !== undefined) {
     data.remark = body.remark != null ? String(body.remark).trim() : null;
+  }
+
+  // 内部默认值（界面不展示）
+  if (!partial) {
+    data.unit = 'PCS';
+    data.mpn = null;
+    data.min_stock = 0;
   }
 
   return data;
@@ -68,27 +72,22 @@ function normalizePayload(body, { partial = false } = {}) {
 
 function validateMaterialData(data, { requireAll = true } = {}) {
   if (requireAll || data.material_code !== undefined) {
-    if (!data.material_code) throw new AppError('料号不能为空', 400);
-    if (data.material_code.length > 64) throw new AppError('料号过长', 400);
+    if (!data.material_code) throw new AppError('编码不能为空', 400);
+    if (data.material_code.length > 64) throw new AppError('编码过长', 400);
   }
   if (requireAll || data.material_name !== undefined) {
-    if (!data.material_name) throw new AppError('物料名称不能为空', 400);
+    if (!data.material_name) throw new AppError('名称不能为空', 400);
   }
   if (requireAll || data.category !== undefined) {
     if (!isValidCategory(data.category)) {
-      throw new AppError('物料分类无效', 400);
+      throw new AppError('分类无效', 400);
     }
   }
   if (data.category !== undefined || data.subcategory !== undefined) {
     const category = data.category;
     const subcategory = data.subcategory;
     if (category && subcategory && !isValidSubcategory(category, subcategory)) {
-      throw new AppError('子分类与主分类不匹配', 400);
-    }
-  }
-  if (data.min_stock !== undefined) {
-    if (Number.isNaN(data.min_stock) || data.min_stock < 0) {
-      throw new AppError('安全库存必须为不小于 0 的数字', 400);
+      throw new AppError('子分类与分类不匹配', 400);
     }
   }
 }
@@ -101,21 +100,17 @@ export function listMaterials(query = {}) {
   const where = [];
   const params = [];
 
-  if (query.code) {
-    where.push('material_code LIKE ?');
-    params.push(`%${String(query.code).trim()}%`);
-  }
-  if (query.name) {
-    where.push('material_name LIKE ?');
-    params.push(`%${String(query.name).trim()}%`);
+  const keyword = String(query.q || query.keyword || '').trim();
+  if (keyword) {
+    where.push(
+      `(material_code LIKE ? OR material_name LIKE ? OR IFNULL(spec,'') LIKE ? OR IFNULL(package,'') LIKE ?)`
+    );
+    const like = `%${keyword}%`;
+    params.push(like, like, like, like);
   }
   if (query.category) {
     where.push('category = ?');
     params.push(query.category);
-  }
-  if (query.status !== undefined && query.status !== '' && query.status !== null) {
-    where.push('status = ?');
-    params.push(Number(query.status));
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -157,34 +152,33 @@ export function createMaterial(body) {
   const exists = db
     .prepare('SELECT id FROM materials WHERE material_code = ?')
     .get(data.material_code);
-  if (exists) throw new AppError('料号已存在', 400);
+  if (exists) throw new AppError('编码已存在', 400);
 
   db.exec('BEGIN');
   try {
     const result = db
       .prepare(
         `INSERT INTO materials (
-          material_code, material_name, spec, category, subcategory,
+          material_code, material_name, spec, package, category, subcategory,
           unit, manufacturer, mpn, min_stock, remark, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
       )
       .run(
         data.material_code,
         data.material_name,
-        data.spec,
+        data.spec ?? null,
+        data.package ?? null,
         data.category,
-        data.subcategory,
-        data.unit,
-        data.manufacturer,
-        data.mpn,
-        data.min_stock,
-        data.remark
+        data.subcategory ?? null,
+        data.unit || 'PCS',
+        data.manufacturer ?? null,
+        data.mpn ?? null,
+        data.min_stock ?? 0,
+        data.remark ?? null
       );
 
     const materialId = Number(result.lastInsertRowid);
-    db.prepare(
-      `INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`
-    ).run(materialId);
+    db.prepare(`INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`).run(materialId);
 
     db.exec('COMMIT');
     return getMaterialById(materialId);
@@ -205,12 +199,13 @@ export function updateMaterial(id, body) {
     material_code: data.material_code ?? current.material_code,
     material_name: data.material_name ?? current.material_name,
     spec: data.spec !== undefined ? data.spec : current.spec,
+    package: data.package !== undefined ? data.package : current.package,
     category: data.category ?? current.category,
     subcategory: data.subcategory !== undefined ? data.subcategory : current.subcategory,
-    unit: data.unit ?? current.unit,
+    unit: current.unit || 'PCS',
     manufacturer: data.manufacturer !== undefined ? data.manufacturer : current.manufacturer,
-    mpn: data.mpn !== undefined ? data.mpn : current.mpn,
-    min_stock: data.min_stock !== undefined ? data.min_stock : current.min_stock,
+    mpn: current.mpn,
+    min_stock: current.min_stock ?? 0,
     remark: data.remark !== undefined ? data.remark : current.remark,
   };
   validateMaterialData(merged, { requireAll: true });
@@ -219,13 +214,13 @@ export function updateMaterial(id, body) {
     const exists = getDb()
       .prepare('SELECT id FROM materials WHERE material_code = ? AND id != ?')
       .get(merged.material_code, Number(id));
-    if (exists) throw new AppError('料号已存在', 400);
+    if (exists) throw new AppError('编码已存在', 400);
   }
 
   getDb()
     .prepare(
       `UPDATE materials SET
-        material_code = ?, material_name = ?, spec = ?, category = ?, subcategory = ?,
+        material_code = ?, material_name = ?, spec = ?, package = ?, category = ?, subcategory = ?,
         unit = ?, manufacturer = ?, mpn = ?, min_stock = ?, remark = ?,
         updated_at = datetime('now', 'localtime')
        WHERE id = ?`
@@ -234,6 +229,7 @@ export function updateMaterial(id, body) {
       merged.material_code,
       merged.material_name,
       merged.spec,
+      merged.package,
       merged.category,
       merged.subcategory,
       merged.unit,
@@ -266,4 +262,75 @@ export function updateMaterialStatus(id, status) {
     .run(statusNum, Number(id));
 
   return getMaterialById(id);
+}
+
+/**
+ * 批量导入编码
+ * 已存在编码跳过；返回统计
+ */
+export function importMaterials(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new AppError('没有可导入的数据', 400);
+  }
+
+  const result = {
+    total: items.length,
+    created: 0,
+    skipped: 0,
+    failed: [],
+  };
+
+  const db = getDb();
+  const findStmt = db.prepare('SELECT id FROM materials WHERE material_code = ?');
+  const insertMaterial = db.prepare(
+    `INSERT INTO materials (
+      material_code, material_name, spec, package, category, subcategory,
+      unit, manufacturer, mpn, min_stock, remark, status
+    ) VALUES (?, ?, ?, ?, ?, ?, 'PCS', ?, NULL, 0, ?, 1)`
+  );
+  const insertInventory = db.prepare(
+    `INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`
+  );
+
+  db.exec('BEGIN');
+  try {
+    for (let i = 0; i < items.length; i += 1) {
+      const row = items[i] || {};
+      const line = i + 1;
+      try {
+        const data = normalizePayload(row, { partial: false });
+        validateMaterialData(data, { requireAll: true });
+
+        if (findStmt.get(data.material_code)) {
+          result.skipped += 1;
+          continue;
+        }
+
+        const inserted = insertMaterial.run(
+          data.material_code,
+          data.material_name,
+          data.spec ?? null,
+          data.package ?? null,
+          data.category,
+          data.subcategory ?? null,
+          data.manufacturer ?? null,
+          data.remark ?? null
+        );
+        insertInventory.run(Number(inserted.lastInsertRowid));
+        result.created += 1;
+      } catch (err) {
+        result.failed.push({
+          line,
+          materialCode: row.materialCode || row.material_code || '',
+          message: err.message || '导入失败',
+        });
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return result;
 }

@@ -3,32 +3,57 @@ import {
   Button,
   Form,
   Input,
-  InputNumber,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Table,
-  Tag,
   Typography,
+  Upload,
   message,
 } from 'antd';
-import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  PlusOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
+import * as XLSX from 'xlsx';
 import {
   createMaterial,
   fetchMaterials,
+  importMaterials,
   updateMaterial,
-  updateMaterialStatus,
 } from '../../api/materials';
 import { fetchCategories } from '../../api/meta';
 import { useAuth } from '../../auth/AuthContext';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 
-const UNIT_OPTIONS = ['PCS', 'REEL', 'BAG', 'BOX', 'SET'].map((u) => ({
-  value: u,
-  label: u,
-}));
+/** 兼容对照表 / 标准模板表头 */
+function pick(row, keys) {
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
+      return String(row[key]).trim();
+    }
+  }
+  return '';
+}
+
+function mapImportRow(row) {
+  const category =
+    pick(row, ['大类代码', '分类代码', 'category']) || pick(row, ['大类', '分类']);
+
+  return {
+    materialCode: pick(row, ['新料号', '编码', '料号', 'materialCode']),
+    materialName: pick(row, ['物料名称', '名称', 'materialName']),
+    spec: pick(row, ['规格型号', '规格', 'spec']),
+    package: pick(row, ['封装', 'package']),
+    category,
+    subcategory: pick(row, ['子类', '子分类', 'subcategory']) || undefined,
+    brand: pick(row, ['品牌', 'brand']) || undefined,
+    remark: pick(row, ['备注', 'remark']) || undefined,
+  };
+}
 
 export default function MaterialListPage() {
   const { user } = useAuth();
@@ -40,17 +65,30 @@ export default function MaterialListPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [filters, setFilters] = useState({ code: '', name: '', category: undefined, status: undefined });
+  const [filters, setFilters] = useState({
+    q: '',
+    category: undefined,
+  });
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [form] = Form.useForm();
 
   const categoryOptions = useMemo(
     () => categories.map((c) => ({ value: c.code, label: c.label })),
     [categories]
   );
+
+  const categoryLabelToCode = useMemo(() => {
+    const map = {};
+    categories.forEach((c) => {
+      map[c.label] = c.code;
+      map[c.code] = c.code;
+    });
+    return map;
+  }, [categories]);
 
   const watchCategory = Form.useWatch('category', form);
   const subcategoryOptions = useMemo(() => {
@@ -73,10 +111,8 @@ export default function MaterialListPage() {
       const data = await fetchMaterials({
         page: p,
         pageSize: ps,
-        code: f.code,
-        name: f.name,
+        q: f.q,
         category: f.category,
-        status: f.status,
       });
       setList(data.list);
       setTotal(data.total);
@@ -97,7 +133,6 @@ export default function MaterialListPage() {
   function openCreate() {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ unit: 'PCS', minStock: 0 });
     setModalOpen(true);
   }
 
@@ -107,12 +142,10 @@ export default function MaterialListPage() {
       materialCode: record.materialCode,
       materialName: record.materialName,
       spec: record.spec,
+      package: record.package,
       category: record.category,
       subcategory: record.subcategory,
-      unit: record.unit,
-      manufacturer: record.manufacturer,
-      mpn: record.mpn,
-      minStock: record.minStock,
+      brand: record.brand,
       remark: record.remark,
     });
     setModalOpen(true);
@@ -138,62 +171,86 @@ export default function MaterialListPage() {
     }
   }
 
-  async function toggleStatus(record) {
-    const next = record.status === 1 ? 0 : 1;
+  async function handleImportFile(file) {
+    setImporting(true);
     try {
-      await updateMaterialStatus(record.id, next);
-      message.success(next === 1 ? '已启用' : '已停用');
-      loadData();
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const sheetName =
+        workbook.SheetNames.find((n) => n.includes('编码对照') || n.includes('对照')) ||
+        workbook.SheetNames[0];
+      const sheet = workbook.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+      if (!rows.length) {
+        message.warning('文件没有数据');
+        return false;
+      }
+
+      const items = rows
+        .map(mapImportRow)
+        .map((item) => ({
+          ...item,
+          category: categoryLabelToCode[item.category] || item.category,
+        }))
+        .filter((item) => item.materialCode && item.materialName && item.category);
+
+      if (!items.length) {
+        message.error('未识别到有效行，请确认表头含：新料号/编码、物料名称/名称、大类代码/分类');
+        return false;
+      }
+
+      const result = await importMaterials(items);
+      const failHint =
+        result.failed?.length > 0
+          ? `，失败 ${result.failed.length} 条（如 ${result.failed[0].materialCode}: ${result.failed[0].message}）`
+          : '';
+      message.success(
+        `导入完成：新增 ${result.created}，跳过已存在 ${result.skipped}${failHint}`
+      );
+      loadData({ page: 1 });
     } catch (err) {
-      message.error(err.message || '操作失败');
+      message.error(err.message || '导入失败');
+    } finally {
+      setImporting(false);
     }
+    return false;
   }
 
   const columns = [
-    { title: '料号', dataIndex: 'materialCode', width: 140 },
-    { title: '名称', dataIndex: 'materialName', width: 160 },
+    { title: '编码', dataIndex: 'materialCode', width: 110 },
+    { title: '名称', dataIndex: 'materialName', width: 120 },
     { title: '规格型号', dataIndex: 'spec', ellipsis: true },
+    { title: '封装', dataIndex: 'package', width: 120, ellipsis: true },
+    { title: '分类', dataIndex: 'categoryLabel', width: 120 },
     {
-      title: '分类',
-      dataIndex: 'categoryLabel',
-      width: 120,
-      render: (text, row) => (
-        <span>
-          {text}
-          {row.subcategory ? ` / ${row.subcategory}` : ''}
-        </span>
-      ),
+      title: '子分类',
+      dataIndex: 'subcategory',
+      width: 110,
+      render: (v) => v || '-',
     },
-    { title: '单位', dataIndex: 'unit', width: 70 },
-    { title: '厂家', dataIndex: 'manufacturer', width: 120, ellipsis: true },
-    { title: '厂家料号', dataIndex: 'mpn', width: 120, ellipsis: true },
-    { title: '安全库存', dataIndex: 'minStock', width: 90 },
     {
-      title: '状态',
-      dataIndex: 'status',
-      width: 80,
-      render: (v) => (v === 1 ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+      title: '品牌',
+      dataIndex: 'brand',
+      width: 100,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
+      title: '备注',
+      dataIndex: 'remark',
+      ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: '操作',
       key: 'action',
-      width: 160,
+      width: 80,
       fixed: 'right',
       render: (_, record) =>
         canEdit ? (
-          <Space>
-            <Button type="link" size="small" onClick={() => openEdit(record)}>
-              编辑
-            </Button>
-            <Popconfirm
-              title={record.status === 1 ? '确认停用该物料？' : '确认启用该物料？'}
-              onConfirm={() => toggleStatus(record)}
-            >
-              <Button type="link" size="small">
-                {record.status === 1 ? '停用' : '启用'}
-              </Button>
-            </Popconfirm>
-          </Space>
+          <Button type="link" size="small" onClick={() => openEdit(record)}>
+            编辑
+          </Button>
         ) : (
           '-'
         ),
@@ -211,28 +268,32 @@ export default function MaterialListPage() {
             刷新
           </Button>
           {canEdit ? (
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-              新建物料
-            </Button>
+            <>
+              <Upload
+                accept=".xlsx,.xls,.csv"
+                showUploadList={false}
+                beforeUpload={handleImportFile}
+                disabled={importing || categories.length === 0}
+              >
+                <Button icon={<UploadOutlined />} loading={importing}>
+                  导入编码
+                </Button>
+              </Upload>
+              <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                新建物料
+              </Button>
+            </>
           ) : null}
         </Space>
       </div>
 
-      <Space wrap style={{ marginBottom: 16 }}>
+      <Space wrap style={{ marginBottom: 12 }}>
         <Input
           allowClear
-          placeholder="料号"
-          style={{ width: 160 }}
-          value={filters.code}
-          onChange={(e) => setFilters((f) => ({ ...f, code: e.target.value }))}
-          onPressEnter={() => loadData({ page: 1, filters })}
-        />
-        <Input
-          allowClear
-          placeholder="名称"
-          style={{ width: 160 }}
-          value={filters.name}
-          onChange={(e) => setFilters((f) => ({ ...f, name: e.target.value }))}
+          placeholder="搜索编码 / 名称 / 规格型号 / 封装"
+          style={{ width: 320 }}
+          value={filters.q}
+          onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
           onPressEnter={() => loadData({ page: 1, filters })}
         />
         <Select
@@ -243,17 +304,6 @@ export default function MaterialListPage() {
           value={filters.category}
           onChange={(v) => setFilters((f) => ({ ...f, category: v }))}
         />
-        <Select
-          allowClear
-          placeholder="状态"
-          style={{ width: 120 }}
-          options={[
-            { value: 1, label: '启用' },
-            { value: 0, label: '停用' },
-          ]}
-          value={filters.status}
-          onChange={(v) => setFilters((f) => ({ ...f, status: v }))}
-        />
         <Button
           type="primary"
           icon={<SearchOutlined />}
@@ -262,13 +312,18 @@ export default function MaterialListPage() {
           查询
         </Button>
       </Space>
+      <div style={{ marginBottom: 12 }}>
+        <Text type="secondary">
+          导入支持《物料编码对照表-新6位.xlsx》或含「编码/名称/规格型号/封装/分类…」的表格；已存在编码会自动跳过。
+        </Text>
+      </div>
 
       <Table
         rowKey="id"
         loading={loading}
         columns={columns}
         dataSource={list}
-        scroll={{ x: 1200 }}
+        scroll={{ x: 1100 }}
         pagination={{
           current: page,
           pageSize,
@@ -292,15 +347,15 @@ export default function MaterialListPage() {
           <Space size="middle" style={{ display: 'flex' }} align="start">
             <Form.Item
               name="materialCode"
-              label="料号"
-              rules={[{ required: true, message: '请输入料号' }]}
+              label="编码"
+              rules={[{ required: true, message: '请输入编码' }]}
               style={{ flex: 1, minWidth: 200 }}
             >
-              <Input placeholder="企业内部唯一料号" />
+              <Input placeholder="如 PR0001" />
             </Form.Item>
             <Form.Item
               name="materialName"
-              label="物料名称"
+              label="名称"
               rules={[{ required: true, message: '请输入名称' }]}
               style={{ flex: 1, minWidth: 200 }}
             >
@@ -309,7 +364,11 @@ export default function MaterialListPage() {
           </Space>
 
           <Form.Item name="spec" label="规格型号">
-            <Input placeholder="如：0402 10K 1%" />
+            <Input placeholder="如：10K 1%" />
+          </Form.Item>
+
+          <Form.Item name="package" label="封装">
+            <Input placeholder="如：0402 / SOT-23" />
           </Form.Item>
 
           <Space size="middle" style={{ display: 'flex' }} align="start">
@@ -335,23 +394,9 @@ export default function MaterialListPage() {
             </Form.Item>
           </Space>
 
-          <Space size="middle" style={{ display: 'flex' }} align="start">
-            <Form.Item name="unit" label="单位" rules={[{ required: true }]} style={{ flex: 1 }}>
-              <Select options={UNIT_OPTIONS} />
-            </Form.Item>
-            <Form.Item name="minStock" label="安全库存" style={{ flex: 1 }}>
-              <InputNumber min={0} style={{ width: '100%' }} />
-            </Form.Item>
-          </Space>
-
-          <Space size="middle" style={{ display: 'flex' }} align="start">
-            <Form.Item name="manufacturer" label="厂家" style={{ flex: 1 }}>
-              <Input />
-            </Form.Item>
-            <Form.Item name="mpn" label="厂家料号" style={{ flex: 1 }}>
-              <Input />
-            </Form.Item>
-          </Space>
+          <Form.Item name="brand" label="品牌">
+            <Input placeholder="可选" />
+          </Form.Item>
 
           <Form.Item name="remark" label="备注">
             <Input.TextArea rows={2} />

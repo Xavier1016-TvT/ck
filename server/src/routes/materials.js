@@ -17,6 +17,17 @@ router.get('/', (req, res, next) => {
   }
 });
 
+/** POST /api/materials/import —— 必须在 /:id 之前 */
+router.post('/import', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const items = req.body?.items;
+    const data = materialService.importMaterials(items);
+    return ok(res, data, '导入完成');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 /** GET /api/materials/:id */
 router.get('/:id', (req, res, next) => {
   try {

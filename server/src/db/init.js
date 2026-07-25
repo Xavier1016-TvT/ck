@@ -31,8 +31,19 @@ export function seedAdminUser() {
 
 export function bootstrapDatabase() {
   initDatabase();
+  migrateSchema();
   seedAdminUser();
   console.log(`[db] 数据库就绪: ${config.dbPath}`);
+}
+
+/** 兼容已有库：补齐新增列 */
+function migrateSchema() {
+  const db = getDb();
+  const cols = db.prepare(`PRAGMA table_info(materials)`).all().map((c) => c.name);
+  if (!cols.includes('package')) {
+    db.exec(`ALTER TABLE materials ADD COLUMN package TEXT`);
+    console.log('[db] 已迁移: materials.package');
+  }
 }
 
 const runningDirectly =

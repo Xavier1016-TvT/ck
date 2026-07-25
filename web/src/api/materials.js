@@ -25,9 +25,9 @@ export function updateMaterial(id, payload) {
   });
 }
 
-export function updateMaterialStatus(id, status) {
-  return request(`/api/materials/${id}/status`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status }),
+export function importMaterials(items) {
+  return request('/api/materials/import', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
   });
 }

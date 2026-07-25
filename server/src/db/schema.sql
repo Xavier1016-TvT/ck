@@ -19,12 +19,13 @@ CREATE TABLE IF NOT EXISTS materials (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   material_code TEXT NOT NULL UNIQUE,
   material_name TEXT NOT NULL,
-  spec TEXT,
+  spec TEXT,                 -- 规格型号
+  package TEXT,              -- 封装
   -- 固定分类：passive / semiconductor / connector / switch_fuse / pcb / pcba
   category TEXT NOT NULL,
   subcategory TEXT,
   unit TEXT NOT NULL DEFAULT 'PCS',
-  manufacturer TEXT,
+  manufacturer TEXT,         -- 品牌
   mpn TEXT,
   min_stock REAL NOT NULL DEFAULT 0,
   remark TEXT,
