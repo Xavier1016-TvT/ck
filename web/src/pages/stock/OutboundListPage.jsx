@@ -1,11 +1,28 @@
 import { useEffect, useState } from 'react';
-import { Button, Input, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd';
-import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  Button,
+  Input,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  Upload,
+  message,
+} from 'antd';
+import { PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { confirmOutbound, deleteOutbound, fetchOutbounds } from '../../api/stock';
+import {
+  confirmOutbound,
+  deleteOutbound,
+  fetchOutbounds,
+  importOutbound,
+} from '../../api/stock';
+import { parseStockImportFile } from '../../utils/parseStockImport';
 import { useAuth } from '../../auth/AuthContext';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 const STATUS = {
   draft: { color: 'default', text: '草稿' },
   confirmed: { color: 'green', text: '已确认' },
@@ -16,6 +33,7 @@ export default function OutboundListPage() {
   const { user } = useAuth();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [loading, setLoading] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -45,21 +63,40 @@ export default function OutboundListPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  async function handleImport(file) {
+    setImporting(true);
+    try {
+      const items = await parseStockImportFile(file);
+      if (!items.length) {
+        message.error('未识别到有效行，表头需含：编码、数量');
+        return false;
+      }
+      const result = await importOutbound({ items });
+      message.success(`出库成功：${result.imported} 行`);
+      loadData({ page: 1 });
+    } catch (err) {
+      message.error(err.message || '导入失败');
+    } finally {
+      setImporting(false);
+    }
+    return false;
+  }
+
   const columns = [
-    { title: '单号', dataIndex: 'orderNo', width: 140 },
-    { title: '类型', dataIndex: 'outboundTypeLabel', width: 100 },
-    { title: '部门/产线', dataIndex: 'department', ellipsis: true },
-    { title: '明细行', dataIndex: 'itemCount', width: 80 },
+    { title: '编码', dataIndex: 'materialCode', width: 110 },
+    { title: '型号', dataIndex: 'spec', ellipsis: true, render: (v) => v || '-' },
+    { title: '规格', dataIndex: 'package', width: 120, ellipsis: true, render: (v) => v || '-' },
+    { title: '部门/产线', dataIndex: 'department', width: 140, ellipsis: true, render: (v) => v || '-' },
+    { title: '快递单号', dataIndex: 'expressNo', width: 160, ellipsis: true, render: (v) => v || '-' },
     {
       title: '状态',
       dataIndex: 'status',
       width: 90,
       render: (v) => <Tag color={STATUS[v]?.color}>{STATUS[v]?.text || v}</Tag>,
     },
-    { title: '创建时间', dataIndex: 'createdAt', width: 160 },
     {
       title: '操作',
-      width: 200,
+      width: 180,
       render: (_, row) => (
         <Space>
           <Button type="link" size="small" onClick={() => navigate(`/outbounds/${row.id}`)}>
@@ -113,16 +150,26 @@ export default function OutboundListPage() {
           出库单
         </Title>
         {canEdit ? (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/outbounds/new')}>
-            新建出库
-          </Button>
+          <Space>
+            <Upload accept=".xlsx,.xls,.csv" showUploadList={false} beforeUpload={handleImport}>
+              <Button icon={<UploadOutlined />} loading={importing}>
+                导入出库表
+              </Button>
+            </Upload>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/outbounds/new')}>
+              新建出库
+            </Button>
+          </Space>
         ) : null}
       </div>
+      <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+        按明细显示：编码、型号、规格、部门、快递单号。
+      </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder="单号 / 部门"
-          style={{ width: 220 }}
+          placeholder="编码 / 型号 / 部门 / 快递单号"
+          style={{ width: 280 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
           onPressEnter={() => loadData({ page: 1, filters })}
@@ -143,7 +190,7 @@ export default function OutboundListPage() {
         </Button>
       </Space>
       <Table
-        rowKey="id"
+        rowKey="itemId"
         loading={loading}
         columns={columns}
         dataSource={list}

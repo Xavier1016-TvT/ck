@@ -1,12 +1,14 @@
 import { getDb } from '../db/index.js';
 import { getCategoryLabel } from '../constants/categories.js';
+import { listTxnBatchLines } from './inventoryService.js';
 
 export function listInventory(query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
   const offset = (page - 1) * pageSize;
 
-  const where = ['m.status = 1'];
+  // 只显示实际有库存的物料（数量 > 0），物料档案仅作编码辅助
+  const where = ['m.status = 1', 'IFNULL(i.quantity, 0) > 0'];
   const params = [];
 
   const keyword = String(query.q || '').trim();
@@ -21,18 +23,15 @@ export function listInventory(query = {}) {
     where.push('m.category = ?');
     params.push(query.category);
   }
-  if (query.belowMin === '1' || query.belowMin === 'true') {
-    where.push('IFNULL(i.quantity, 0) < m.min_stock');
-  }
 
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const whereSql = `WHERE ${where.join(' AND ')}`;
   const db = getDb();
 
   const total = db
     .prepare(
       `SELECT COUNT(*) AS cnt
-       FROM materials m
-       LEFT JOIN inventory i ON i.material_id = m.id
+       FROM inventory i
+       JOIN materials m ON m.id = i.material_id
        ${whereSql}`
     )
     .get(...params).cnt;
@@ -41,9 +40,11 @@ export function listInventory(query = {}) {
     .prepare(
       `SELECT m.id AS material_id, m.material_code, m.material_name, m.spec, m.package,
               m.category, m.subcategory, m.unit, m.min_stock,
-              IFNULL(i.quantity, 0) AS quantity, i.updated_at AS stock_updated_at
-       FROM materials m
-       LEFT JOIN inventory i ON i.material_id = m.id
+              i.quantity AS quantity, i.updated_at AS stock_updated_at,
+              (SELECT COUNT(*) FROM inventory_batches b
+                WHERE b.material_id = m.id AND b.remaining_qty > 0) AS open_batch_count
+       FROM inventory i
+       JOIN materials m ON m.id = i.material_id
        ${whereSql}
        ORDER BY m.material_code ASC
        LIMIT ? OFFSET ?`
@@ -63,6 +64,7 @@ export function listInventory(query = {}) {
       unit: r.unit,
       minStock: r.min_stock,
       quantity: r.quantity,
+      openBatchCount: r.open_batch_count,
       stockUpdatedAt: r.stock_updated_at,
     })),
     total,
@@ -86,7 +88,7 @@ export function listStockTransactions(query = {}) {
   const keyword = String(query.q || '').trim();
   if (keyword) {
     where.push(
-      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(t.ref_no,'') LIKE ? OR t.txn_no LIKE ?)`
+      `(m.material_code LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ? OR t.txn_no LIKE ?)`
     );
     const like = `%${keyword}%`;
     params.push(like, like, like, like);
@@ -129,6 +131,14 @@ export function listStockTransactions(query = {}) {
     )
     .all(...params, pageSize, offset);
 
+  const txnIds = rows.map((r) => r.id);
+  const batchLines = listTxnBatchLines(txnIds);
+  const linesByTxn = {};
+  for (const line of batchLines) {
+    if (!linesByTxn[line.txnId]) linesByTxn[line.txnId] = [];
+    linesByTxn[line.txnId].push(line);
+  }
+
   return {
     list: rows.map((r) => ({
       id: r.id,
@@ -150,6 +160,7 @@ export function listStockTransactions(query = {}) {
       operatorName: r.operator_name,
       remark: r.remark,
       createdAt: r.created_at,
+      batchLines: linesByTxn[r.id] || [],
     })),
     total,
     page,

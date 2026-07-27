@@ -14,20 +14,20 @@ export default function HomePage() {
         工作台
       </Title>
       <Paragraph type="secondary">
-        你好，{user?.displayName || user?.username}。可从左侧「库存业务」进入出入库与流水。
+        你好，{user?.displayName || user?.username}。档案在「档案管理」，出入库在「库存业务」。
       </Paragraph>
 
       <Row gutter={[16, 16]}>
         <Col xs={24} md={8}>
           <Card
-            title="物料档案"
+            title="档案管理"
             extra={
               <Button type="link" onClick={() => navigate('/materials')}>
                 进入
               </Button>
             }
           >
-            维护编码、规格、封装与分类
+            物料档案{user?.role === 'admin' ? '、用户档案' : ''}
           </Card>
         </Col>
         <Col xs={24} md={8}>

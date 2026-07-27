@@ -13,6 +13,10 @@ export function fetchInventory(params) {
   return request(withQuery('/api/inventory', params));
 }
 
+export function fetchMaterialBatches(materialId, params = {}) {
+  return request(withQuery(`/api/inventory/${materialId}/batches`, params));
+}
+
 export function fetchStockTransactions(params) {
   return request(withQuery('/api/stock-transactions', params));
 }
@@ -35,6 +39,12 @@ export function confirmInbound(id) {
 export function deleteInbound(id) {
   return request(`/api/inbounds/${id}`, { method: 'DELETE' });
 }
+export function importInbound(payload) {
+  return request('/api/inbounds/import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
 
 export function fetchOutbounds(params) {
   return request(withQuery('/api/outbounds', params));
@@ -54,6 +64,12 @@ export function confirmOutbound(id) {
 export function deleteOutbound(id) {
   return request(`/api/outbounds/${id}`, { method: 'DELETE' });
 }
+export function importOutbound(payload) {
+  return request('/api/outbounds/import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
 
 export function fetchAdjusts(params) {
   return request(withQuery('/api/adjusts', params));
@@ -72,4 +88,10 @@ export function confirmAdjust(id) {
 }
 export function deleteAdjust(id) {
   return request(`/api/adjusts/${id}`, { method: 'DELETE' });
+}
+export function importAdjust(payload) {
+  return request('/api/adjusts/import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

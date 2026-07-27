@@ -1,18 +1,37 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
-import { applyStockChange, getInventoryQty } from './inventoryService.js';
+import { applyInboundToBatch, getInventoryQty } from './inventoryService.js';
 
 const TYPE_LABEL = { purchase: '采购入', return: '退料入', other: '其他入' };
 
 function mapOrder(row, items = []) {
   if (!row) return null;
+  const mappedItems = items.map((it) => ({
+    id: it.id,
+    materialId: it.material_id,
+    materialCode: it.material_code,
+    materialName: it.material_name,
+    spec: it.spec,
+    package: it.package,
+    quantity: it.quantity,
+    lotNo: it.lot_no,
+    supplierName: it.supplier_name,
+    brand: it.brand,
+    expressNo: it.express_no,
+    remark: it.remark,
+    currentQty: it.current_qty,
+  }));
+  // 列表展示：明细供应商汇总；兼容旧单头字段
+  const supplierFromItems = [
+    ...new Set(mappedItems.map((it) => it.supplierName).filter(Boolean)),
+  ].join('、');
   return {
     id: row.id,
     orderNo: row.order_no,
     inboundType: row.inbound_type,
     inboundTypeLabel: TYPE_LABEL[row.inbound_type] || row.inbound_type,
-    supplierName: row.supplier_name,
+    supplierName: supplierFromItems || row.supplier_name || null,
     warehouseRemark: row.warehouse_remark,
     status: row.status,
     operatorId: row.operator_id,
@@ -20,18 +39,7 @@ function mapOrder(row, items = []) {
     confirmedAt: row.confirmed_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    items: items.map((it) => ({
-      id: it.id,
-      materialId: it.material_id,
-      materialCode: it.material_code,
-      materialName: it.material_name,
-      spec: it.spec,
-      package: it.package,
-      quantity: it.quantity,
-      lotNo: it.lot_no,
-      remark: it.remark,
-      currentQty: it.current_qty,
-    })),
+    items: mappedItems,
   };
 }
 
@@ -66,6 +74,9 @@ function validateItems(items) {
       materialId,
       quantity,
       lotNo: it.lotNo ? String(it.lotNo).trim() : null,
+      supplierName: it.supplierName ? String(it.supplierName).trim() : null,
+      brand: it.brand ? String(it.brand).trim() : null,
+      expressNo: it.expressNo ? String(it.expressNo).trim() : null,
       remark: it.remark ? String(it.remark).trim() : null,
     };
   });
@@ -89,31 +100,57 @@ export function listInbounds(query = {}) {
   }
   const q = String(query.q || '').trim();
   if (q) {
-    where.push(`(o.order_no LIKE ? OR IFNULL(o.supplier_name,'') LIKE ?)`);
-    params.push(`%${q}%`, `%${q}%`);
+    where.push(
+      `(m.material_code LIKE ?
+        OR m.material_name LIKE ?
+        OR IFNULL(m.spec,'') LIKE ?
+        OR IFNULL(m.package,'') LIKE ?
+        OR IFNULL(ii.supplier_name,'') LIKE ?
+        OR IFNULL(ii.brand,'') LIKE ?
+        OR IFNULL(ii.express_no,'') LIKE ?)`
+    );
+    const like = `%${q}%`;
+    params.push(like, like, like, like, like, like, like);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const db = getDb();
-  const total = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM inbound_orders o ${whereSql}`)
-    .get(...params).cnt;
+  const fromSql = `
+    FROM inbound_items ii
+    JOIN inbound_orders o ON o.id = ii.inbound_order_id
+    JOIN materials m ON m.id = ii.material_id
+  `;
+  const total = db.prepare(`SELECT COUNT(*) AS cnt ${fromSql} ${whereSql}`).get(...params).cnt;
   const rows = db
     .prepare(
-      `SELECT o.*, u.display_name AS operator_name,
-              (SELECT COUNT(*) FROM inbound_items ii WHERE ii.inbound_order_id = o.id) AS item_count
-       FROM inbound_orders o
-       LEFT JOIN users u ON u.id = o.operator_id
+      `SELECT ii.id AS item_id, ii.quantity, ii.supplier_name, ii.brand, ii.express_no, ii.remark,
+              o.id AS order_id, o.order_no, o.status, o.inbound_type, o.created_at,
+              m.material_code, m.material_name, m.spec, m.package
+       ${fromSql}
        ${whereSql}
-       ORDER BY o.id DESC
+       ORDER BY ii.id DESC
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset);
 
   return {
     list: rows.map((r) => ({
-      ...mapOrder(r),
-      itemCount: r.item_count,
+      id: r.order_id,
+      itemId: r.item_id,
+      orderNo: r.order_no,
+      status: r.status,
+      inboundType: r.inbound_type,
+      inboundTypeLabel: TYPE_LABEL[r.inbound_type] || r.inbound_type,
+      materialCode: r.material_code,
+      materialName: r.material_name,
+      spec: r.spec,
+      package: r.package,
+      quantity: r.quantity,
+      supplierName: r.supplier_name,
+      brand: r.brand,
+      expressNo: r.express_no,
+      remark: r.remark,
+      createdAt: r.created_at,
     })),
     total,
     page,
@@ -149,22 +186,31 @@ export function createInbound(body, operatorId) {
       .prepare(
         `INSERT INTO inbound_orders (
           order_no, inbound_type, supplier_name, warehouse_remark, status, operator_id
-        ) VALUES (?, ?, ?, ?, 'draft', ?)`
+        ) VALUES (?, ?, NULL, ?, 'draft', ?)`
       )
       .run(
         orderNo,
         inboundType,
-        body.supplierName ? String(body.supplierName).trim() : null,
         body.warehouseRemark ? String(body.warehouseRemark).trim() : null,
         operatorId || null
       );
     const orderId = Number(result.lastInsertRowid);
     const insertItem = db.prepare(
-      `INSERT INTO inbound_items (inbound_order_id, material_id, quantity, lot_no, remark)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO inbound_items (
+         inbound_order_id, material_id, quantity, lot_no, supplier_name, brand, express_no, remark
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(orderId, it.materialId, it.quantity, it.lotNo, it.remark);
+      insertItem.run(
+        orderId,
+        it.materialId,
+        it.quantity,
+        it.lotNo,
+        it.supplierName,
+        it.brand,
+        it.expressNo,
+        it.remark
+      );
     }
     db.exec('COMMIT');
     return getInbound(orderId);
@@ -190,12 +236,11 @@ export function updateInbound(id, body) {
   try {
     db.prepare(
       `UPDATE inbound_orders SET
-        inbound_type = ?, supplier_name = ?, warehouse_remark = ?,
+        inbound_type = ?, supplier_name = NULL, warehouse_remark = ?,
         updated_at = datetime('now', 'localtime')
        WHERE id = ?`
     ).run(
       inboundType,
-      body.supplierName != null ? String(body.supplierName).trim() : current.supplier_name,
       body.warehouseRemark != null
         ? String(body.warehouseRemark).trim()
         : current.warehouse_remark,
@@ -203,11 +248,21 @@ export function updateInbound(id, body) {
     );
     db.prepare('DELETE FROM inbound_items WHERE inbound_order_id = ?').run(Number(id));
     const insertItem = db.prepare(
-      `INSERT INTO inbound_items (inbound_order_id, material_id, quantity, lot_no, remark)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO inbound_items (
+         inbound_order_id, material_id, quantity, lot_no, supplier_name, brand, express_no, remark
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(Number(id), it.materialId, it.quantity, it.lotNo, it.remark);
+      insertItem.run(
+        Number(id),
+        it.materialId,
+        it.quantity,
+        it.lotNo,
+        it.supplierName,
+        it.brand,
+        it.expressNo,
+        it.remark
+      );
     }
     db.exec('COMMIT');
     return getInbound(id);
@@ -230,10 +285,12 @@ export function confirmInbound(id, operatorId) {
     if (!items.length) throw new AppError('明细为空，无法确认', 400);
 
     for (const it of items) {
-      applyStockChange({
+      applyInboundToBatch({
         materialId: it.material_id,
-        delta: it.quantity,
-        txnType: 'inbound',
+        quantity: it.quantity,
+        lotNo: it.lot_no,
+        inboundItemId: it.id,
+        sourceType: 'inbound',
         refType: 'inbound_order',
         refId: order.id,
         refNo: order.order_no,
@@ -265,6 +322,107 @@ export function deleteInbound(id) {
   db.prepare('DELETE FROM inbound_items WHERE inbound_order_id = ?').run(Number(id));
   db.prepare('DELETE FROM inbound_orders WHERE id = ?').run(Number(id));
   return true;
+}
+
+/**
+ * 表格导入入库：按编码匹配物料，生成入库单并直接确认（库存增加）
+ * rows: [{ materialCode, quantity, spec?, package?, recipient?, brand?, expressNo?, remark? }]
+ */
+export function importInbound(body, operatorId) {
+  const rows = Array.isArray(body?.items) ? body.items : [];
+  if (!rows.length) throw new AppError('没有可导入的数据', 400);
+
+  const db = getDb();
+  const findByCode = db.prepare(
+    `SELECT id, material_code, material_name, spec, package, manufacturer, status
+     FROM materials WHERE material_code = ?`
+  );
+  const resolved = [];
+  const failed = [];
+
+  rows.forEach((row, idx) => {
+    const code = String(row.materialCode || row.material_code || '').trim();
+    const quantity = Number(row.quantity);
+    if (!code) {
+      failed.push({ line: idx + 1, materialCode: code, message: '编码为空' });
+      return;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      failed.push({ line: idx + 1, materialCode: code, message: '数量必须大于 0' });
+      return;
+    }
+    const mat = findByCode.get(code);
+    if (!mat) {
+      failed.push({ line: idx + 1, materialCode: code, message: '物料档案中不存在该编码' });
+      return;
+    }
+    if (mat.status !== 1) {
+      failed.push({ line: idx + 1, materialCode: code, message: '物料已停用' });
+      return;
+    }
+
+    const tipSpec = row.spec != null ? String(row.spec).trim() : '';
+    const tipPkg = row.package != null ? String(row.package).trim() : '';
+    if (tipSpec && mat.spec && tipSpec !== String(mat.spec).trim()) {
+      failed.push({
+        line: idx + 1,
+        materialCode: code,
+        message: `规格不一致（表：${tipSpec}，档案：${mat.spec}）`,
+      });
+      return;
+    }
+    if (tipPkg && mat.package && tipPkg !== String(mat.package).trim()) {
+      failed.push({
+        line: idx + 1,
+        materialCode: code,
+        message: `封装不一致（表：${tipPkg}，档案：${mat.package}）`,
+      });
+      return;
+    }
+
+    const supplierName =
+      (row.supplierName ? String(row.supplierName).trim() : '') ||
+      (row.recipient ? String(row.recipient).trim() : '') ||
+      null;
+    const brand =
+      (row.brand ? String(row.brand).trim() : '') ||
+      (mat.manufacturer ? String(mat.manufacturer).trim() : '') ||
+      null;
+    const expressNo = row.expressNo ? String(row.expressNo).trim() : null;
+    const remark = row.remark ? String(row.remark).trim() : null;
+
+    resolved.push({
+      materialId: mat.id,
+      quantity,
+      supplierName,
+      brand,
+      expressNo,
+      remark,
+    });
+  });
+
+  if (!resolved.length) {
+    throw new AppError(
+      `没有有效明细可导入${failed[0] ? `（如 ${failed[0].materialCode}: ${failed[0].message}）` : ''}`,
+      400
+    );
+  }
+
+  const order = createInbound(
+    {
+      inboundType: body.inboundType || 'purchase',
+      warehouseRemark: body.warehouseRemark || '表格导入',
+      items: resolved,
+    },
+    operatorId
+  );
+
+  const confirmed = confirmInbound(order.id, operatorId);
+  return {
+    order: confirmed,
+    imported: resolved.length,
+    failed,
+  };
 }
 
 export function previewQty(materialId) {

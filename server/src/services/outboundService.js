@@ -1,11 +1,11 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
-import { applyStockChange, getInventoryQty } from './inventoryService.js';
+import { applyOutbound, getInventoryQty, listAllocsByOutboundItemIds } from './inventoryService.js';
 
 const TYPE_LABEL = { production: '生产领料', scrap: '报废', other: '其他出' };
 
-function mapOrder(row, items = []) {
+function mapOrder(row, items = [], allocsByItemId = {}) {
   if (!row) return null;
   return {
     id: row.id,
@@ -13,6 +13,7 @@ function mapOrder(row, items = []) {
     outboundType: row.outbound_type,
     outboundTypeLabel: TYPE_LABEL[row.outbound_type] || row.outbound_type,
     department: row.department,
+    expressNo: row.express_no,
     warehouseRemark: row.warehouse_remark,
     status: row.status,
     operatorId: row.operator_id,
@@ -29,8 +30,13 @@ function mapOrder(row, items = []) {
       package: it.package,
       quantity: it.quantity,
       lotNo: it.lot_no,
+      batchId: it.batch_id,
+      batchLotNo: it.batch_lot_no || null,
+      batchInboundDate: it.batch_inbound_date || null,
+      batchRemainingQty: it.batch_remaining_qty,
       remark: it.remark,
       currentQty: it.current_qty,
+      batchAllocs: allocsByItemId[it.id] || [],
     })),
   };
 }
@@ -39,10 +45,14 @@ function loadItems(orderId) {
   return getDb()
     .prepare(
       `SELECT oi.*, m.material_code, m.material_name, m.spec, m.package,
-              IFNULL(inv.quantity, 0) AS current_qty
+              IFNULL(inv.quantity, 0) AS current_qty,
+              b.lot_no AS batch_lot_no,
+              b.inbound_date AS batch_inbound_date,
+              b.remaining_qty AS batch_remaining_qty
        FROM outbound_items oi
        JOIN materials m ON m.id = oi.material_id
        LEFT JOIN inventory inv ON inv.material_id = m.id
+       LEFT JOIN inventory_batches b ON b.id = oi.batch_id
        WHERE oi.outbound_order_id = ?
        ORDER BY oi.id ASC`
     )
@@ -53,6 +63,7 @@ function validateItems(items) {
   if (!Array.isArray(items) || items.length === 0) {
     throw new AppError('请至少添加一条明细', 400);
   }
+  const db = getDb();
   return items.map((it, idx) => {
     const materialId = Number(it.materialId);
     const quantity = Number(it.quantity);
@@ -60,11 +71,26 @@ function validateItems(items) {
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new AppError(`第 ${idx + 1} 行数量必须大于 0`, 400);
     }
-    const mat = getDb().prepare('SELECT id, status FROM materials WHERE id = ?').get(materialId);
+    const mat = db.prepare('SELECT id, status FROM materials WHERE id = ?').get(materialId);
     if (!mat || mat.status !== 1) throw new AppError(`第 ${idx + 1} 行物料无效或已停用`, 400);
+
+    let batchId = null;
+    if (it.batchId !== undefined && it.batchId !== null && it.batchId !== '') {
+      batchId = Number(it.batchId);
+      if (!batchId) throw new AppError(`第 ${idx + 1} 行批次无效`, 400);
+      const batch = db
+        .prepare('SELECT id, material_id, remaining_qty, lot_no FROM inventory_batches WHERE id = ?')
+        .get(batchId);
+      if (!batch) throw new AppError(`第 ${idx + 1} 行批次不存在`, 400);
+      if (Number(batch.material_id) !== materialId) {
+        throw new AppError(`第 ${idx + 1} 行批次与物料不匹配`, 400);
+      }
+    }
+
     return {
       materialId,
       quantity,
+      batchId,
       lotNo: it.lotNo ? String(it.lotNo).trim() : null,
       remark: it.remark ? String(it.remark).trim() : null,
     };
@@ -88,29 +114,57 @@ export function listOutbounds(query = {}) {
   }
   const q = String(query.q || '').trim();
   if (q) {
-    where.push(`(o.order_no LIKE ? OR IFNULL(o.department,'') LIKE ?)`);
-    params.push(`%${q}%`, `%${q}%`);
+    where.push(
+      `(m.material_code LIKE ?
+        OR m.material_name LIKE ?
+        OR IFNULL(m.spec,'') LIKE ?
+        OR IFNULL(m.package,'') LIKE ?
+        OR IFNULL(o.department,'') LIKE ?
+        OR IFNULL(o.express_no,'') LIKE ?)`
+    );
+    const like = `%${q}%`;
+    params.push(like, like, like, like, like, like);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const db = getDb();
-  const total = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM outbound_orders o ${whereSql}`)
-    .get(...params).cnt;
+  const fromSql = `
+    FROM outbound_items oi
+    JOIN outbound_orders o ON o.id = oi.outbound_order_id
+    JOIN materials m ON m.id = oi.material_id
+  `;
+  const total = db.prepare(`SELECT COUNT(*) AS cnt ${fromSql} ${whereSql}`).get(...params).cnt;
   const rows = db
     .prepare(
-      `SELECT o.*, u.display_name AS operator_name,
-              (SELECT COUNT(*) FROM outbound_items oi WHERE oi.outbound_order_id = o.id) AS item_count
-       FROM outbound_orders o
-       LEFT JOIN users u ON u.id = o.operator_id
+      `SELECT oi.id AS item_id, oi.quantity, oi.remark, oi.batch_id,
+              o.id AS order_id, o.order_no, o.status, o.outbound_type, o.department, o.express_no, o.created_at,
+              m.material_code, m.material_name, m.spec, m.package
+       ${fromSql}
        ${whereSql}
-       ORDER BY o.id DESC
+       ORDER BY oi.id DESC
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset);
 
   return {
-    list: rows.map((r) => ({ ...mapOrder(r), itemCount: r.item_count })),
+    list: rows.map((r) => ({
+      id: r.order_id,
+      itemId: r.item_id,
+      orderNo: r.order_no,
+      status: r.status,
+      outboundType: r.outbound_type,
+      outboundTypeLabel: TYPE_LABEL[r.outbound_type] || r.outbound_type,
+      materialCode: r.material_code,
+      materialName: r.material_name,
+      spec: r.spec,
+      package: r.package,
+      quantity: r.quantity,
+      department: r.department,
+      expressNo: r.express_no,
+      remark: r.remark,
+      batchId: r.batch_id,
+      createdAt: r.created_at,
+    })),
     total,
     page,
     pageSize,
@@ -127,7 +181,14 @@ export function getOutbound(id) {
     )
     .get(Number(id));
   if (!row) throw new AppError('出库单不存在', 404);
-  return mapOrder(row, loadItems(id));
+  const items = loadItems(id);
+  const allocs = listAllocsByOutboundItemIds(items.map((it) => it.id));
+  const allocsByItemId = {};
+  for (const a of allocs) {
+    if (!allocsByItemId[a.outboundItemId]) allocsByItemId[a.outboundItemId] = [];
+    allocsByItemId[a.outboundItemId].push(a);
+  }
+  return mapOrder(row, items, allocsByItemId);
 }
 
 export function createOutbound(body, operatorId) {
@@ -144,23 +205,24 @@ export function createOutbound(body, operatorId) {
     const result = db
       .prepare(
         `INSERT INTO outbound_orders (
-          order_no, outbound_type, department, warehouse_remark, status, operator_id
-        ) VALUES (?, ?, ?, ?, 'draft', ?)`
+          order_no, outbound_type, department, express_no, warehouse_remark, status, operator_id
+        ) VALUES (?, ?, ?, ?, ?, 'draft', ?)`
       )
       .run(
         orderNo,
         outboundType,
         body.department ? String(body.department).trim() : null,
+        body.expressNo ? String(body.expressNo).trim() : null,
         body.warehouseRemark ? String(body.warehouseRemark).trim() : null,
         operatorId || null
       );
     const orderId = Number(result.lastInsertRowid);
     const insertItem = db.prepare(
-      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, remark)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, remark)
+       VALUES (?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(orderId, it.materialId, it.quantity, it.lotNo, it.remark);
+      insertItem.run(orderId, it.materialId, it.quantity, it.lotNo, it.batchId, it.remark);
     }
     db.exec('COMMIT');
     return getOutbound(orderId);
@@ -186,12 +248,13 @@ export function updateOutbound(id, body) {
   try {
     db.prepare(
       `UPDATE outbound_orders SET
-        outbound_type = ?, department = ?, warehouse_remark = ?,
+        outbound_type = ?, department = ?, express_no = ?, warehouse_remark = ?,
         updated_at = datetime('now', 'localtime')
        WHERE id = ?`
     ).run(
       outboundType,
       body.department != null ? String(body.department).trim() : current.department,
+      body.expressNo != null ? String(body.expressNo).trim() : current.express_no,
       body.warehouseRemark != null
         ? String(body.warehouseRemark).trim()
         : current.warehouse_remark,
@@ -199,11 +262,11 @@ export function updateOutbound(id, body) {
     );
     db.prepare('DELETE FROM outbound_items WHERE outbound_order_id = ?').run(Number(id));
     const insertItem = db.prepare(
-      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, remark)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, remark)
+       VALUES (?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(Number(id), it.materialId, it.quantity, it.lotNo, it.remark);
+      insertItem.run(Number(id), it.materialId, it.quantity, it.lotNo, it.batchId, it.remark);
     }
     db.exec('COMMIT');
     return getOutbound(id);
@@ -227,28 +290,45 @@ export function confirmOutbound(id, operatorId) {
 
     // 先汇总校验，避免部分成功
     for (const it of items) {
-      const qty = getInventoryQty(it.material_id);
-      if (qty < it.quantity) {
-        const mat = db
-          .prepare('SELECT material_code FROM materials WHERE id = ?')
-          .get(it.material_id);
-        throw new AppError(
-          `库存不足：${mat?.material_code || it.material_id} 当前 ${qty}，出库 ${it.quantity}`,
-          400
-        );
+      if (it.batch_id) {
+        const batch = db
+          .prepare('SELECT remaining_qty, lot_no, material_id FROM inventory_batches WHERE id = ?')
+          .get(it.batch_id);
+        if (!batch || Number(batch.material_id) !== Number(it.material_id)) {
+          throw new AppError('指定批次无效', 400);
+        }
+        if (Number(batch.remaining_qty) < it.quantity) {
+          throw new AppError(
+            `批次 ${batch.lot_no} 剩余不足：当前 ${batch.remaining_qty}，出库 ${it.quantity}`,
+            400
+          );
+        }
+      } else {
+        const qty = getInventoryQty(it.material_id);
+        if (qty < it.quantity) {
+          const mat = db
+            .prepare('SELECT material_code FROM materials WHERE id = ?')
+            .get(it.material_id);
+          throw new AppError(
+            `库存不足：${mat?.material_code || it.material_id} 当前 ${qty}，出库 ${it.quantity}`,
+            400
+          );
+        }
       }
     }
 
     for (const it of items) {
-      applyStockChange({
+      applyOutbound({
         materialId: it.material_id,
-        delta: -it.quantity,
-        txnType: 'outbound',
+        quantity: it.quantity,
+        batchId: it.batch_id,
+        outboundItemId: it.id,
         refType: 'outbound_order',
         refId: order.id,
         refNo: order.order_no,
         operatorId,
         remark: it.remark,
+        txnType: 'outbound',
       });
     }
 
@@ -275,4 +355,110 @@ export function deleteOutbound(id) {
   db.prepare('DELETE FROM outbound_items WHERE outbound_order_id = ?').run(Number(id));
   db.prepare('DELETE FROM outbound_orders WHERE id = ?').run(Number(id));
   return true;
+}
+
+/**
+ * 表格导入出库：按编码匹配物料，生成出库单并直接确认（库存不足整单失败）
+ * rows: [{ materialCode, quantity, spec?, package?, recipient?, remark? }]
+ */
+export function importOutbound(body, operatorId) {
+  const rows = Array.isArray(body?.items) ? body.items : [];
+  if (!rows.length) throw new AppError('没有可导入的数据', 400);
+
+  const db = getDb();
+  const findByCode = db.prepare(
+    `SELECT id, material_code, material_name, spec, package, status FROM materials WHERE material_code = ?`
+  );
+  const resolved = [];
+  const failed = [];
+
+  rows.forEach((row, idx) => {
+    const code = String(row.materialCode || row.material_code || '').trim();
+    const quantity = Number(row.quantity);
+    if (!code) {
+      failed.push({ line: idx + 1, materialCode: code, message: '编码为空' });
+      return;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      failed.push({ line: idx + 1, materialCode: code, message: '数量必须大于 0' });
+      return;
+    }
+    const mat = findByCode.get(code);
+    if (!mat) {
+      failed.push({ line: idx + 1, materialCode: code, message: '物料档案中不存在该编码' });
+      return;
+    }
+    if (mat.status !== 1) {
+      failed.push({ line: idx + 1, materialCode: code, message: '物料已停用' });
+      return;
+    }
+
+    const tipSpec = row.spec != null ? String(row.spec).trim() : '';
+    const tipPkg = row.package != null ? String(row.package).trim() : '';
+    if (tipSpec && mat.spec && tipSpec !== String(mat.spec).trim()) {
+      failed.push({
+        line: idx + 1,
+        materialCode: code,
+        message: `规格不一致（表：${tipSpec}，档案：${mat.spec}）`,
+      });
+      return;
+    }
+    if (tipPkg && mat.package && tipPkg !== String(mat.package).trim()) {
+      failed.push({
+        line: idx + 1,
+        materialCode: code,
+        message: `封装不一致（表：${tipPkg}，档案：${mat.package}）`,
+      });
+      return;
+    }
+
+    const stock = getInventoryQty(mat.id);
+    if (stock < quantity) {
+      failed.push({
+        line: idx + 1,
+        materialCode: code,
+        message: `库存不足（当前 ${stock}，出库 ${quantity}）`,
+      });
+      return;
+    }
+
+    const recipient = row.recipient ? String(row.recipient).trim() : '';
+    const remarkParts = [row.remark ? String(row.remark).trim() : '', recipient ? `领用:${recipient}` : ''].filter(
+      Boolean
+    );
+
+    resolved.push({
+      materialId: mat.id,
+      quantity,
+      remark: remarkParts.length ? remarkParts.join('；') : null,
+    });
+  });
+
+  if (failed.length) {
+    throw new AppError(
+      `导入校验失败 ${failed.length} 条，已取消。例：${failed[0].materialCode} ${failed[0].message}`,
+      400
+    );
+  }
+  if (!resolved.length) throw new AppError('没有有效明细可导入', 400);
+
+  const firstRecipient = rows.map((r) => (r.recipient ? String(r.recipient).trim() : '')).find(Boolean);
+
+  const order = createOutbound(
+    {
+      outboundType: body.outboundType || 'production',
+      department: body.department || firstRecipient || null,
+      expressNo: body.expressNo || null,
+      warehouseRemark: body.warehouseRemark || '表格导入',
+      items: resolved,
+    },
+    operatorId
+  );
+
+  const confirmed = confirmOutbound(order.id, operatorId);
+  return {
+    order: confirmed,
+    imported: resolved.length,
+    failed,
+  };
 }

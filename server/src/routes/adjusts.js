@@ -14,6 +14,16 @@ router.get('/', (req, res, next) => {
   }
 });
 
+/** 表格导入盘点 —— 须在 /:id 之前 */
+router.post('/import', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = adjustService.importAdjust(req.body || {}, req.user.id);
+    return ok(res, data, '盘点导入成功');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.get('/:id', (req, res, next) => {
   try {
     return ok(res, adjustService.getAdjust(req.params.id));

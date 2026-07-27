@@ -6,8 +6,7 @@ bootstrapDatabase();
 
 const app = createApp();
 
-app.listen(config.port, () => {
-  console.log(`[server] SMT 库存系统后端已启动: http://localhost:${config.port}`);
+app.listen(config.port, '0.0.0.0', () => {
+  console.log(`[server] SMT 库存系统已启动: http://0.0.0.0:${config.port}`);
   console.log(`[server] 健康检查: http://localhost:${config.port}/api/health`);
-  console.log(`[server] 物料分类: http://localhost:${config.port}/api/meta/categories`);
 });

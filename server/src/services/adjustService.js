@@ -1,7 +1,7 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
-import { applyStockChange, getInventoryQty } from './inventoryService.js';
+import { applyAdjustDiff, getInventoryQty } from './inventoryService.js';
 
 const TYPE_LABEL = { inventory_check: '盘点', manual: '手工调整' };
 
@@ -236,11 +236,9 @@ export function confirmAdjust(id, operatorId) {
     for (const it of items) {
       const diff = Number(it.actual_quantity) - Number(it.book_quantity);
       if (diff === 0) continue;
-      // 若实盘小于账面，等同出库，禁止结果为负由 applyStockChange 拦截
-      applyStockChange({
+      applyAdjustDiff({
         materialId: it.material_id,
-        delta: diff,
-        txnType: 'adjust',
+        diff,
         refType: 'adjust_order',
         refId: order.id,
         refNo: order.order_no,
@@ -272,4 +270,103 @@ export function deleteAdjust(id) {
   db.prepare('DELETE FROM adjust_items WHERE adjust_order_id = ?').run(Number(id));
   db.prepare('DELETE FROM adjust_orders WHERE id = ?').run(Number(id));
   return true;
+}
+
+/**
+ * 表格导入盘点：数量=实盘；账面取当前库存（期初多为 0）
+ * rows: [{ materialCode, quantity(actual), spec?, package?, recipient?, remark? }]
+ */
+export function importAdjust(body, operatorId) {
+  const rows = Array.isArray(body?.items) ? body.items : [];
+  if (!rows.length) throw new AppError('没有可导入的数据', 400);
+
+  const db = getDb();
+  const findByCode = db.prepare(
+    `SELECT id, material_code, spec, package, status FROM materials WHERE material_code = ?`
+  );
+  const resolved = [];
+  const failed = [];
+
+  rows.forEach((row, idx) => {
+    const code = String(row.materialCode || row.material_code || '').trim();
+    // 数量列即实盘；也兼容 actualQuantity
+    const actual =
+      row.actualQuantity !== undefined && row.actualQuantity !== null && row.actualQuantity !== ''
+        ? Number(row.actualQuantity)
+        : Number(row.quantity);
+
+    if (!code) {
+      failed.push({ line: idx + 1, materialCode: code, message: '编码为空' });
+      return;
+    }
+    if (!Number.isFinite(actual) || actual < 0) {
+      failed.push({ line: idx + 1, materialCode: code, message: '实盘数量无效' });
+      return;
+    }
+    const mat = findByCode.get(code);
+    if (!mat) {
+      failed.push({ line: idx + 1, materialCode: code, message: '物料档案中不存在该编码' });
+      return;
+    }
+    if (mat.status !== 1) {
+      failed.push({ line: idx + 1, materialCode: code, message: '物料已停用' });
+      return;
+    }
+
+    const tipSpec = row.spec != null ? String(row.spec).trim() : '';
+    const tipPkg = row.package != null ? String(row.package).trim() : '';
+    if (tipSpec && mat.spec && tipSpec !== String(mat.spec).trim()) {
+      failed.push({
+        line: idx + 1,
+        materialCode: code,
+        message: `规格不一致（表：${tipSpec}，档案：${mat.spec}）`,
+      });
+      return;
+    }
+    if (tipPkg && mat.package && tipPkg !== String(mat.package).trim()) {
+      failed.push({
+        line: idx + 1,
+        materialCode: code,
+        message: `封装不一致（表：${tipPkg}，档案：${mat.package}）`,
+      });
+      return;
+    }
+
+    const book = getInventoryQty(mat.id);
+    const recipient = row.recipient ? String(row.recipient).trim() : '';
+    const remarkParts = [row.remark ? String(row.remark).trim() : '', recipient ? `领用:${recipient}` : ''].filter(
+      Boolean
+    );
+
+    resolved.push({
+      materialId: mat.id,
+      bookQuantity: book,
+      actualQuantity: actual,
+      remark: remarkParts.length ? remarkParts.join('；') : null,
+    });
+  });
+
+  if (!resolved.length) {
+    throw new AppError(
+      `没有有效明细可导入${failed[0] ? `（如 ${failed[0].materialCode}: ${failed[0].message}）` : ''}`,
+      400
+    );
+  }
+
+  const order = createAdjust(
+    {
+      adjustType: body.adjustType || 'inventory_check',
+      reason: body.reason || '表格导入盘点',
+      warehouseRemark: body.warehouseRemark || '表格导入',
+      items: resolved,
+    },
+    operatorId
+  );
+
+  const confirmed = confirmAdjust(order.id, operatorId);
+  return {
+    order: confirmed,
+    imported: resolved.length,
+    failed,
+  };
 }

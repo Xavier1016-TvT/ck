@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   DatabaseOutlined,
   LogoutOutlined,
@@ -8,6 +9,11 @@ import {
   UnorderedListOutlined,
   AccountBookOutlined,
   DiffOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  FolderOutlined,
+  TeamOutlined,
+  ArrowLeftOutlined,
 } from '@ant-design/icons';
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
@@ -15,6 +21,8 @@ import { useAuth } from '../auth/AuthContext';
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
+
+const SIDEBAR_COLLAPSED_KEY = 'inventory_sidebar_collapsed';
 
 const roleLabel = {
   admin: '管理员',
@@ -24,6 +32,7 @@ const roleLabel = {
 
 function resolveSelected(pathname) {
   if (pathname.startsWith('/materials')) return '/materials';
+  if (pathname.startsWith('/users')) return '/users';
   if (pathname.startsWith('/inventory')) return '/inventory';
   if (pathname.startsWith('/inbounds')) return '/inbounds';
   if (pathname.startsWith('/outbounds')) return '/outbounds';
@@ -33,20 +42,70 @@ function resolveSelected(pathname) {
   return pathname;
 }
 
+function readCollapsed() {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export default function AppLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const { token } = theme.useToken();
   const selected = resolveSelected(location.pathname);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const isAdmin = user?.role === 'admin';
+
+  function toggleCollapsed() {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }
+
+  const archiveChildren = [
+    {
+      key: '/materials',
+      icon: <AppstoreOutlined />,
+      label: '物料档案',
+      onClick: () => navigate('/materials'),
+    },
+  ];
+  if (isAdmin) {
+    archiveChildren.push({
+      key: '/users',
+      icon: <TeamOutlined />,
+      label: '用户档案',
+      onClick: () => navigate('/users'),
+    });
+  }
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
       <Sider
+        collapsible
+        collapsed={collapsed}
+        onCollapse={(value) => {
+          setCollapsed(value);
+          try {
+            localStorage.setItem(SIDEBAR_COLLAPSED_KEY, value ? '1' : '0');
+          } catch {
+            /* ignore */
+          }
+        }}
         breakpoint="lg"
         collapsedWidth={64}
         theme="light"
         width={220}
+        trigger={null}
         style={{ borderRight: `1px solid ${token.colorBorderSecondary}` }}
       >
         <div
@@ -55,18 +114,21 @@ export default function AppLayout() {
             display: 'flex',
             alignItems: 'center',
             gap: 8,
-            padding: '0 16px',
+            padding: collapsed ? '0 20px' : '0 16px',
             fontWeight: 600,
             color: token.colorText,
+            overflow: 'hidden',
+            whiteSpace: 'nowrap',
           }}
         >
           <DatabaseOutlined />
-          <span>库存系统</span>
+          {!collapsed ? <span>库存系统</span> : null}
         </div>
         <Menu
           mode="inline"
+          inlineCollapsed={collapsed}
           selectedKeys={[selected === '/' ? '/home' : selected]}
-          defaultOpenKeys={['stock']}
+          defaultOpenKeys={collapsed ? [] : ['archive', 'stock']}
           items={[
             {
               key: '/home',
@@ -75,10 +137,10 @@ export default function AppLayout() {
               onClick: () => navigate('/home'),
             },
             {
-              key: '/materials',
-              icon: <AppstoreOutlined />,
-              label: '物料档案',
-              onClick: () => navigate('/materials'),
+              key: 'archive',
+              icon: <FolderOutlined />,
+              label: '档案管理',
+              children: archiveChildren,
             },
             {
               key: 'stock',
@@ -109,13 +171,13 @@ export default function AppLayout() {
                   label: '盘点调整',
                   onClick: () => navigate('/adjusts'),
                 },
-                {
-                  key: '/stock-transactions',
-                  icon: <UnorderedListOutlined />,
-                  label: '库存流水',
-                  onClick: () => navigate('/stock-transactions'),
-                },
               ],
+            },
+            {
+              key: '/stock-transactions',
+              icon: <UnorderedListOutlined />,
+              label: '库存流水',
+              onClick: () => navigate('/stock-transactions'),
             },
           ]}
         />
@@ -127,10 +189,28 @@ export default function AppLayout() {
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'flex-end',
-            paddingInline: 20,
+            justifyContent: 'space-between',
+            paddingInline: 16,
           }}
         >
+          <Space>
+            <Button
+              type="text"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={toggleCollapsed}
+              aria-label={collapsed ? '展开导航' : '折叠导航'}
+            />
+            <Button
+              type="text"
+              icon={<ArrowLeftOutlined />}
+              onClick={() => {
+                if (window.history.length > 1) navigate(-1);
+                else navigate('/home');
+              }}
+            >
+              返回上一步
+            </Button>
+          </Space>
           <Space>
             <Text>
               {user?.displayName || user?.username}

@@ -1,6 +1,6 @@
 -- SMT 物料库存管理系统 - 数据库结构 (SQLite)
 -- 一期：物料档案、入库、出库、盘点调整、库存、流水
--- lot_no 可空；不做 FIFO
+-- 批次库存 + FIFO
 
 PRAGMA foreign_keys = ON;
 
@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS materials (
 CREATE INDEX IF NOT EXISTS idx_materials_category ON materials(category);
 CREATE INDEX IF NOT EXISTS idx_materials_name ON materials(material_name);
 
+-- 物料级汇总缓存（= SUM(batches.remaining_qty)）
 CREATE TABLE IF NOT EXISTS inventory (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   material_id INTEGER NOT NULL UNIQUE,
@@ -49,7 +50,7 @@ CREATE TABLE IF NOT EXISTS inbound_orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_no TEXT NOT NULL UNIQUE,
   inbound_type TEXT NOT NULL CHECK (inbound_type IN ('purchase', 'return', 'other')),
-  supplier_name TEXT,
+  supplier_name TEXT,  -- 兼容旧数据；新单供应商写在明细
   warehouse_remark TEXT,
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed', 'cancelled')),
   operator_id INTEGER,
@@ -68,6 +69,9 @@ CREATE TABLE IF NOT EXISTS inbound_items (
   material_id INTEGER NOT NULL,
   quantity REAL NOT NULL CHECK (quantity > 0),
   lot_no TEXT,
+  supplier_name TEXT,  -- 供应商（明细）
+  brand TEXT,          -- 品牌（明细）
+  express_no TEXT,     -- 快递单号（明细）
   remark TEXT,
   FOREIGN KEY (inbound_order_id) REFERENCES inbound_orders(id) ON DELETE CASCADE,
   FOREIGN KEY (material_id) REFERENCES materials(id)
@@ -75,11 +79,32 @@ CREATE TABLE IF NOT EXISTS inbound_items (
 
 CREATE INDEX IF NOT EXISTS idx_inbound_items_order ON inbound_items(inbound_order_id);
 
+-- 批次库存（真相来源）
+CREATE TABLE IF NOT EXISTS inventory_batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  material_id INTEGER NOT NULL,
+  lot_no TEXT NOT NULL,
+  inbound_date TEXT NOT NULL,
+  inbound_qty REAL NOT NULL CHECK (inbound_qty > 0),
+  remaining_qty REAL NOT NULL CHECK (remaining_qty >= 0),
+  inbound_item_id INTEGER,
+  source_type TEXT NOT NULL CHECK (source_type IN ('inbound', 'opening', 'adjust')),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (material_id) REFERENCES materials(id),
+  FOREIGN KEY (inbound_item_id) REFERENCES inbound_items(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_batches_fifo ON inventory_batches(material_id, inbound_date, id);
+CREATE INDEX IF NOT EXISTS idx_batches_remaining ON inventory_batches(material_id, remaining_qty);
+
 CREATE TABLE IF NOT EXISTS outbound_orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_no TEXT NOT NULL UNIQUE,
   outbound_type TEXT NOT NULL CHECK (outbound_type IN ('production', 'scrap', 'other')),
   department TEXT,
+  express_no TEXT,     -- 快递单号
   warehouse_remark TEXT,
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed', 'cancelled')),
   operator_id INTEGER,
@@ -98,12 +123,29 @@ CREATE TABLE IF NOT EXISTS outbound_items (
   material_id INTEGER NOT NULL,
   quantity REAL NOT NULL CHECK (quantity > 0),
   lot_no TEXT,
+  batch_id INTEGER,          -- 指定批次；空则确认时 FIFO
   remark TEXT,
   FOREIGN KEY (outbound_order_id) REFERENCES outbound_orders(id) ON DELETE CASCADE,
-  FOREIGN KEY (material_id) REFERENCES materials(id)
+  FOREIGN KEY (material_id) REFERENCES materials(id),
+  FOREIGN KEY (batch_id) REFERENCES inventory_batches(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbound_items_order ON outbound_items(outbound_order_id);
+
+-- 出库 FIFO 拆批明细
+CREATE TABLE IF NOT EXISTS outbound_batch_allocs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  outbound_item_id INTEGER NOT NULL,
+  batch_id INTEGER NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  before_qty REAL NOT NULL,
+  after_qty REAL NOT NULL,
+  FOREIGN KEY (outbound_item_id) REFERENCES outbound_items(id) ON DELETE CASCADE,
+  FOREIGN KEY (batch_id) REFERENCES inventory_batches(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbound_allocs_item ON outbound_batch_allocs(outbound_item_id);
+CREATE INDEX IF NOT EXISTS idx_outbound_allocs_batch ON outbound_batch_allocs(batch_id);
 
 -- 盘点 / 库存调整单
 CREATE TABLE IF NOT EXISTS adjust_orders (
@@ -158,6 +200,20 @@ CREATE TABLE IF NOT EXISTS stock_transactions (
 CREATE INDEX IF NOT EXISTS idx_txn_material_time ON stock_transactions(material_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_txn_ref ON stock_transactions(ref_type, ref_id);
 CREATE INDEX IF NOT EXISTS idx_txn_created ON stock_transactions(created_at);
+
+-- 流水批次明细
+CREATE TABLE IF NOT EXISTS stock_txn_batch_lines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  txn_id INTEGER NOT NULL,
+  batch_id INTEGER NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  before_qty REAL NOT NULL,
+  after_qty REAL NOT NULL,
+  FOREIGN KEY (txn_id) REFERENCES stock_transactions(id) ON DELETE CASCADE,
+  FOREIGN KEY (batch_id) REFERENCES inventory_batches(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_txn_batch_lines_txn ON stock_txn_batch_lines(txn_id);
 
 -- 单号序号（按业务类型 + 日期）
 CREATE TABLE IF NOT EXISTS sequence_counters (

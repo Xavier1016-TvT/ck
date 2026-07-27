@@ -1,11 +1,23 @@
 import { useEffect, useState } from 'react';
-import { Button, Input, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd';
-import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  Button,
+  Input,
+  Popconfirm,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  Upload,
+  message,
+} from 'antd';
+import { PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { confirmAdjust, deleteAdjust, fetchAdjusts } from '../../api/stock';
+import { confirmAdjust, deleteAdjust, fetchAdjusts, importAdjust } from '../../api/stock';
+import { parseStockImportFile } from '../../utils/parseStockImport';
 import { useAuth } from '../../auth/AuthContext';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 const STATUS = {
   draft: { color: 'default', text: '草稿' },
   confirmed: { color: 'green', text: '已确认' },
@@ -16,6 +28,7 @@ export default function AdjustListPage() {
   const { user } = useAuth();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [loading, setLoading] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -44,6 +57,26 @@ export default function AdjustListPage() {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function handleImport(file) {
+    setImporting(true);
+    try {
+      const items = await parseStockImportFile(file);
+      if (!items.length) {
+        message.error('未识别到有效行，表头：编码、规格、封装、数量、领用（数量=实盘）');
+        return false;
+      }
+      const result = await importAdjust({ items });
+      const failHint = result.failed?.length ? `，跳过 ${result.failed.length} 条` : '';
+      message.success(`盘点成功 ${result.imported} 行，单号 ${result.order?.orderNo || ''}${failHint}`);
+      loadData({ page: 1 });
+    } catch (err) {
+      message.error(err.message || '导入失败');
+    } finally {
+      setImporting(false);
+    }
+    return false;
+  }
 
   const columns = [
     { title: '单号', dataIndex: 'orderNo', width: 140 },
@@ -113,11 +146,21 @@ export default function AdjustListPage() {
           盘点调整
         </Title>
         {canEdit ? (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/adjusts/new')}>
-            新建调整
-          </Button>
+          <Space>
+            <Upload accept=".xlsx,.xls,.csv" showUploadList={false} beforeUpload={handleImport}>
+              <Button icon={<UploadOutlined />} loading={importing}>
+                导入盘点
+              </Button>
+            </Upload>
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/adjusts/new')}>
+              新建调整
+            </Button>
+          </Space>
         ) : null}
       </div>
+      <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+        导入表头：编码、规格、封装、数量、领用。「数量」= 实盘；账面自动取当前库存（期初多为 0）。模板：docs/盘点导入模板.csv
+      </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear

@@ -14,6 +14,16 @@ router.get('/', (req, res, next) => {
   }
 });
 
+/** 表格导入入库 —— 须在 /:id 之前 */
+router.post('/import', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = inboundService.importInbound(req.body || {}, req.user.id);
+    return ok(res, data, '入库导入成功');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.get('/:id', (req, res, next) => {
   try {
     return ok(res, inboundService.getInbound(req.params.id));

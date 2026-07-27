@@ -10,7 +10,7 @@ function todayStamp() {
 
 /**
  * 生成业务单号：PREFIX + yyyyMMdd + 序号
- * IN/OUT/ADJ 用 3 位；TXN 用 6 位
+ * IN/OUT/ADJ/TXN 用 3 位；流水号格式：ls + yyyyMMdd + 序号
  */
 export function nextBizNo(bizType, prefix, pad = 3) {
   const db = getDb();

@@ -15,6 +15,7 @@ import OutboundListPage from './pages/stock/OutboundListPage';
 import OutboundEditPage from './pages/stock/OutboundEditPage';
 import AdjustListPage from './pages/stock/AdjustListPage';
 import AdjustEditPage from './pages/stock/AdjustEditPage';
+import UserListPage from './pages/users/UserListPage';
 
 export default function App() {
   return (
@@ -37,6 +38,7 @@ export default function App() {
                   <Route path="/" element={<Navigate to="/home" replace />} />
                   <Route path="/home" element={<HomePage />} />
                   <Route path="/materials" element={<MaterialListPage />} />
+                  <Route path="/users" element={<UserListPage />} />
                   <Route path="/inventory" element={<InventoryPage />} />
                   <Route path="/inbounds" element={<InboundListPage />} />
                   <Route path="/inbounds/:id" element={<InboundEditPage />} />

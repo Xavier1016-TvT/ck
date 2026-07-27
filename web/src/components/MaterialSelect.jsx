@@ -47,7 +47,7 @@ export default function MaterialSelect({ value, onChange, disabled, allowClear =
       onChange={(id, option) => onChange?.(id, option?.material)}
       notFoundContent={fetching ? <Spin size="small" /> : '无数据'}
       options={options}
-      style={{ width: '100%', minWidth: 220 }}
+      style={{ width: '100%', minWidth: 280 }}
       defaultActiveFirstOption={false}
     />
   );

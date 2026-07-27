@@ -1,0 +1,18 @@
+{
+  "name": "warehouse",
+  "snapshot": "warehouse-d1gjh1g0b573691eb",
+  "install": "cd server && npm install && cd ../web && npm install && npm run build",
+  "terminals": [
+    {
+      "name": "inventory",
+      "command": "cd server && npm start",
+      "description": "库存系统（API + 前端静态资源），默认端口 3001"
+    }
+  ],
+  "ports": [
+    {
+      "name": "web",
+      "port": 3001
+    }
+  ]
+}

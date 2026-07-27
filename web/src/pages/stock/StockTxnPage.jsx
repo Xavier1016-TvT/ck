@@ -4,7 +4,7 @@ import { SearchOutlined } from '@ant-design/icons';
 import { useSearchParams } from 'react-router-dom';
 import { fetchStockTransactions } from '../../api/stock';
 
-const { Title } = Typography;
+const { Title, Paragraph } = Typography;
 const { RangePicker } = DatePicker;
 
 const TYPE_MAP = {
@@ -59,41 +59,94 @@ export default function StockTxnPage() {
   }, []);
 
   const columns = [
-    { title: '时间', dataIndex: 'createdAt', width: 160 },
-    { title: '流水号', dataIndex: 'txnNo', width: 150 },
+    { title: '时间', dataIndex: 'createdAt', width: 150 },
+    { title: '流水号', dataIndex: 'txnNo', width: 140 },
     { title: '编码', dataIndex: 'materialCode', width: 100 },
-    { title: '名称', dataIndex: 'materialName', width: 120, ellipsis: true },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 280,
+      render: (v) =>
+        v ? (
+          <div title={v} style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.4 }}>
+            {v}
+          </div>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: '规格',
+      dataIndex: 'package',
+      width: 140,
+      render: (v) =>
+        v ? (
+          <div title={v} style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.4 }}>
+            {v}
+          </div>
+        ) : (
+          '-'
+        ),
+    },
     {
       title: '类型',
       dataIndex: 'txnType',
-      width: 80,
+      width: 72,
       render: (v) => {
         const m = TYPE_MAP[v] || { text: v };
         return <Tag color={m.color}>{m.text}</Tag>;
       },
     },
     {
-      title: '方向',
-      dataIndex: 'direction',
-      width: 70,
-      render: (v) => (v === 1 ? '+' : '-'),
+      title: '数量',
+      dataIndex: 'quantity',
+      width: 88,
+      render: (v, row) => (
+        <span style={{ color: row.direction === 1 ? '#389e0d' : '#cf1322' }}>
+          {row.direction === 1 ? '+' : '-'}
+          {v}
+        </span>
+      ),
     },
-    { title: '数量', dataIndex: 'quantity', width: 80 },
     { title: '变动前', dataIndex: 'beforeQty', width: 80 },
     { title: '变动后', dataIndex: 'afterQty', width: 80 },
-    { title: '关联单号', dataIndex: 'refNo', width: 130 },
-    { title: '操作人', dataIndex: 'operatorName', width: 90 },
+    { title: '操作人', dataIndex: 'operatorName', width: 88 },
   ];
+
+  const expandedRowRender = (record) => {
+    const lines = record.batchLines || [];
+    if (!lines.length) {
+      return <Typography.Text type="secondary">无批次明细（历史流水可能未拆批）</Typography.Text>;
+    }
+    return (
+      <Table
+        size="small"
+        pagination={false}
+        rowKey="id"
+        dataSource={lines}
+        columns={[
+          { title: '批次号', dataIndex: 'lotNo', width: 140 },
+          { title: '入库日期', dataIndex: 'inboundDate', width: 120 },
+          { title: '变动数量', dataIndex: 'quantity', width: 100 },
+          { title: '批次变动前', dataIndex: 'beforeQty', width: 110 },
+          { title: '批次变动后', dataIndex: 'afterQty', width: 110 },
+        ]}
+      />
+    );
+  };
 
   return (
     <div>
       <Title level={3} style={{ marginTop: 0 }}>
         库存流水
       </Title>
+      <Paragraph type="secondary" style={{ marginBottom: 12 }}>
+        记录所有入出库与盘点调整。可展开行查看批次扣减/增加明细。
+      </Paragraph>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder="编码 / 名称 / 单号 / 流水号"
+          placeholder="编码 / 型号 / 规格 / 流水号"
           style={{ width: 260 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
@@ -124,7 +177,13 @@ export default function StockTxnPage() {
         loading={loading}
         columns={columns}
         dataSource={list}
-        scroll={{ x: 1200 }}
+        scroll={{ x: 1320 }}
+        size="middle"
+        tableLayout="fixed"
+        expandable={{
+          expandedRowRender,
+          rowExpandable: (record) => (record.batchLines || []).length > 0,
+        }}
         pagination={{
           current: page,
           pageSize,

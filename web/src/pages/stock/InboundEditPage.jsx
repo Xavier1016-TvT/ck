@@ -24,6 +24,18 @@ import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
 
+function emptyRow(key = Date.now()) {
+  return {
+    key,
+    materialId: undefined,
+    quantity: 1,
+    supplierName: '',
+    brand: '',
+    expressNo: '',
+    remark: '',
+  };
+}
+
 export default function InboundEditPage() {
   const { id } = useParams();
   const isNew = id === 'new' || !id;
@@ -42,11 +54,12 @@ export default function InboundEditPage() {
     if (isNew) {
       const materialId = searchParams.get('materialId');
       form.setFieldsValue({ inboundType: 'purchase' });
-      if (materialId) {
-        setItems([{ key: 1, materialId: Number(materialId), quantity: 1 }]);
-      } else {
-        setItems([{ key: 1, materialId: undefined, quantity: 1 }]);
-      }
+      setItems([
+        {
+          ...emptyRow(1),
+          materialId: materialId ? Number(materialId) : undefined,
+        },
+      ]);
       return;
     }
     setLoading(true);
@@ -54,7 +67,6 @@ export default function InboundEditPage() {
       .then((data) => {
         form.setFieldsValue({
           inboundType: data.inboundType,
-          supplierName: data.supplierName,
           warehouseRemark: data.warehouseRemark,
         });
         setOrderNo(data.orderNo);
@@ -64,7 +76,10 @@ export default function InboundEditPage() {
             key: idx + 1,
             materialId: it.materialId,
             quantity: it.quantity,
-            remark: it.remark,
+            supplierName: it.supplierName || '',
+            brand: it.brand || '',
+            expressNo: it.expressNo || '',
+            remark: it.remark || '',
             label: `${it.materialCode} | ${it.materialName}`,
           }))
         );
@@ -74,7 +89,15 @@ export default function InboundEditPage() {
   }, [id]);
 
   function addRow() {
-    setItems((prev) => [...prev, { key: Date.now(), materialId: undefined, quantity: 1 }]);
+    setItems((prev) => [...prev, emptyRow()]);
+  }
+
+  function patchRow(index, patch) {
+    setItems((prev) => {
+      const next = [...prev];
+      next[index] = { ...next[index], ...patch };
+      return next;
+    });
   }
 
   async function save(andConfirm = false) {
@@ -88,6 +111,9 @@ export default function InboundEditPage() {
       items: items.map((it) => ({
         materialId: it.materialId,
         quantity: it.quantity,
+        supplierName: it.supplierName,
+        brand: it.brand,
+        expressNo: it.expressNo,
         remark: it.remark,
       })),
     };
@@ -121,16 +147,21 @@ export default function InboundEditPage() {
     {
       title: '物料',
       dataIndex: 'materialId',
+      width: 320,
       render: (v, row, index) =>
         readonly ? (
           row.label || v
         ) : (
           <MaterialSelect
             value={v}
-            onChange={(mid) => {
-              const next = [...items];
-              next[index] = { ...next[index], materialId: mid };
-              setItems(next);
+            onChange={(mid, mat) => {
+              patchRow(index, {
+                materialId: mid,
+                brand: mat?.brand || row.brand || '',
+                label: mat
+                  ? `${mat.materialCode} | ${mat.materialName}`
+                  : row.label,
+              });
             }}
           />
         ),
@@ -138,7 +169,7 @@ export default function InboundEditPage() {
     {
       title: '数量',
       dataIndex: 'quantity',
-      width: 140,
+      width: 100,
       render: (v, row, index) =>
         readonly ? (
           v
@@ -147,30 +178,52 @@ export default function InboundEditPage() {
             min={0.0001}
             value={v}
             style={{ width: '100%' }}
-            onChange={(val) => {
-              const next = [...items];
-              next[index] = { ...next[index], quantity: val };
-              setItems(next);
-            }}
+            onChange={(val) => patchRow(index, { quantity: val })}
           />
+        ),
+    },
+    {
+      title: '供应商',
+      dataIndex: 'supplierName',
+      width: 200,
+      render: (v, row, index) =>
+        readonly ? (
+          v || '-'
+        ) : (
+          <Input value={v} onChange={(e) => patchRow(index, { supplierName: e.target.value })} />
+        ),
+    },
+    {
+      title: '品牌',
+      dataIndex: 'brand',
+      width: 110,
+      render: (v, row, index) =>
+        readonly ? (
+          v || '-'
+        ) : (
+          <Input value={v} onChange={(e) => patchRow(index, { brand: e.target.value })} />
+        ),
+    },
+    {
+      title: '快递单号',
+      dataIndex: 'expressNo',
+      width: 200,
+      render: (v, row, index) =>
+        readonly ? (
+          v || '-'
+        ) : (
+          <Input value={v} onChange={(e) => patchRow(index, { expressNo: e.target.value })} />
         ),
     },
     {
       title: '备注',
       dataIndex: 'remark',
-      width: 180,
+      width: 200,
       render: (v, row, index) =>
         readonly ? (
           v || '-'
         ) : (
-          <Input
-            value={v}
-            onChange={(e) => {
-              const next = [...items];
-              next[index] = { ...next[index], remark: e.target.value };
-              setItems(next);
-            }}
-          />
+          <Input value={v} onChange={(e) => patchRow(index, { remark: e.target.value })} />
         ),
     },
     ...(readonly
@@ -178,7 +231,7 @@ export default function InboundEditPage() {
       : [
           {
             title: '',
-            width: 70,
+            width: 60,
             render: (_, row, index) => (
               <Button
                 type="link"
@@ -200,7 +253,6 @@ export default function InboundEditPage() {
           <Title level={3} style={{ margin: 0 }}>
             {isNew ? '新建入库单' : readonly ? '入库单详情' : '编辑入库单'}
           </Title>
-          {orderNo ? <Text type="secondary">单号：{orderNo}</Text> : null}
         </div>
         <Space>
           <Button onClick={() => navigate('/inbounds')}>返回</Button>
@@ -230,9 +282,6 @@ export default function InboundEditPage() {
             ]}
           />
         </Form.Item>
-        <Form.Item name="supplierName" label="供应商">
-          <Input style={{ width: 180 }} />
-        </Form.Item>
         <Form.Item name="warehouseRemark" label="备注">
           <Input style={{ width: 220 }} />
         </Form.Item>
@@ -244,6 +293,7 @@ export default function InboundEditPage() {
         pagination={false}
         columns={columns}
         dataSource={items}
+        scroll={{ x: 1240 }}
         footer={
           readonly
             ? undefined
