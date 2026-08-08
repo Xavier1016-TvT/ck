@@ -20,8 +20,9 @@ from openpyxl.utils import get_column_letter
 
 DOCS = Path(__file__).resolve().parent
 SRC = DOCS / "原物料表.xlsx"
-OUT_XLSX = DOCS / "物料编码对照表-新6位.xlsx"
-OUT_CSV = DOCS / "物料编码对照表-新6位.csv"
+# 新输出文件名，不覆盖「物料编码对照表-新6位.xlsx」旧版
+OUT_XLSX = DOCS / "物料编码对照表-盘装标记版.xlsx"
+OUT_CSV = DOCS / "物料编码对照表-盘装标记版.csv"
 
 # 芯片类旧前缀：01托盘 02小盘 03大盘
 IC_OLD_PREFIXES = frozenset({"U", "OC"})
