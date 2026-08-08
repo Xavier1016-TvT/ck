@@ -81,11 +81,36 @@ function migrateSchema() {
     db.exec(`ALTER TABLE outbound_orders ADD COLUMN express_no TEXT`);
     console.log('[db] 已迁移: outbound_orders.express_no');
   }
+  if (!outboundCols.includes('brand')) {
+    db.exec(`ALTER TABLE outbound_orders ADD COLUMN brand TEXT`);
+    console.log('[db] 已迁移: outbound_orders.brand');
+  }
 
   const outboundItemCols = db.prepare(`PRAGMA table_info(outbound_items)`).all().map((c) => c.name);
   if (!outboundItemCols.includes('batch_id')) {
     db.exec(`ALTER TABLE outbound_items ADD COLUMN batch_id INTEGER`);
     console.log('[db] 已迁移: outbound_items.batch_id');
+  }
+  if (!outboundItemCols.includes('brand')) {
+    db.exec(`ALTER TABLE outbound_items ADD COLUMN brand TEXT`);
+    console.log('[db] 已迁移: outbound_items.brand');
+    // 旧整单品牌落到仅 1 行明细的单据上，避免历史数据丢失展示
+    db.exec(`
+      UPDATE outbound_items
+      SET brand = (
+        SELECT o.brand FROM outbound_orders o WHERE o.id = outbound_items.outbound_order_id
+      )
+      WHERE IFNULL(brand, '') = ''
+        AND EXISTS (
+          SELECT 1 FROM outbound_orders o
+          WHERE o.id = outbound_items.outbound_order_id
+            AND IFNULL(o.brand, '') != ''
+        )
+        AND (
+          SELECT COUNT(*) FROM outbound_items oi2
+          WHERE oi2.outbound_order_id = outbound_items.outbound_order_id
+        ) = 1
+    `);
   }
 
   // 批次相关表（已有库可能缺）
@@ -177,6 +202,235 @@ function migrateSchema() {
     }
     console.log(`[db] 已迁移期初批次: ${openingRows.length} 个物料`);
   }
+
+  migratePhase2Tables(db);
+}
+
+/** 二期雏形表：产品 / BOM / 生产 / 采购 / 配料 / 贴回 */
+function migratePhase2Tables(db) {
+  const needed = [
+    'products',
+    'product_knowledge',
+    'boms',
+    'bom_items',
+    'work_orders',
+    'work_order_bom_snapshot',
+    'work_order_milestones',
+    'purchase_orders',
+    'purchase_items',
+    'kit_orders',
+    'kit_items',
+    'work_order_shipments',
+  ];
+  const missing = needed.filter((t) => !tableExists(db, t));
+  if (!missing.length) return;
+
+  db.exec(`
+CREATE TABLE IF NOT EXISTS products (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_code TEXT NOT NULL UNIQUE,
+  category TEXT,
+  product_name TEXT NOT NULL,
+  model TEXT,
+  spec TEXT,
+  package TEXT,
+  unit TEXT NOT NULL DEFAULT 'PCS',
+  brand TEXT,
+  material_id INTEGER,
+  remark TEXT,
+  status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_products_name ON products(product_name);
+
+CREATE TABLE IF NOT EXISTS product_knowledge (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL UNIQUE,
+  description TEXT,
+  datasheet_path TEXT,
+  alternate_parts TEXT,
+  notes TEXT,
+  applications TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS boms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bom_name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT 'V1',
+  product_id INTEGER,
+  source_file_path TEXT,
+  source_file_name TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (product_id) REFERENCES products(id),
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_boms_product ON boms(product_id);
+
+CREATE TABLE IF NOT EXISTS bom_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  bom_id INTEGER NOT NULL,
+  line_no INTEGER NOT NULL DEFAULT 1,
+  material_id INTEGER,
+  material_code TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  designator TEXT,
+  remark TEXT,
+  match_status TEXT NOT NULL DEFAULT 'matched' CHECK (match_status IN ('matched', 'unmatched')),
+  FOREIGN KEY (bom_id) REFERENCES boms(id) ON DELETE CASCADE,
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_bom_items_bom ON bom_items(bom_id);
+
+CREATE TABLE IF NOT EXISTS work_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_no TEXT NOT NULL UNIQUE,
+  customer_project TEXT,
+  product_id INTEGER NOT NULL,
+  bom_id INTEGER,
+  plan_qty REAL NOT NULL CHECK (plan_qty > 0),
+  due_date TEXT,
+  status TEXT NOT NULL DEFAULT 'draft'
+    CHECK (status IN ('draft', 'preparing', 'in_production', 'partial_shipped', 'closed')),
+  material_ready TEXT,
+  stop_ship INTEGER NOT NULL DEFAULT 0 CHECK (stop_ship IN (0, 1)),
+  stop_ship_reason TEXT,
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (product_id) REFERENCES products(id),
+  FOREIGN KEY (bom_id) REFERENCES boms(id),
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_work_orders_status ON work_orders(status);
+
+CREATE TABLE IF NOT EXISTS work_order_bom_snapshot (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  line_no INTEGER NOT NULL DEFAULT 1,
+  material_id INTEGER,
+  material_code TEXT NOT NULL,
+  material_name TEXT,
+  spec TEXT,
+  package TEXT,
+  qty_per REAL NOT NULL CHECK (qty_per > 0),
+  required_qty REAL NOT NULL CHECK (required_qty > 0),
+  designator TEXT,
+  remark TEXT,
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_snap_wo ON work_order_bom_snapshot(work_order_id);
+
+CREATE TABLE IF NOT EXISTS work_order_milestones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL UNIQUE,
+  prep_done INTEGER NOT NULL DEFAULT 0,
+  prep_at TEXT,
+  prep_remark TEXT,
+  ship_factory INTEGER NOT NULL DEFAULT 0,
+  ship_at TEXT,
+  ship_express_no TEXT,
+  ship_remark TEXT,
+  factory_recv INTEGER NOT NULL DEFAULT 0,
+  factory_recv_at TEXT,
+  factory_recv_remark TEXT,
+  factory_ready INTEGER NOT NULL DEFAULT 0,
+  factory_ready_at TEXT,
+  factory_ready_remark TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_no TEXT NOT NULL UNIQUE,
+  supplier_name TEXT,
+  order_date TEXT,
+  expect_date TEXT,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'ordering', 'done')),
+  source_type TEXT NOT NULL DEFAULT 'manual'
+    CHECK (source_type IN ('manual', 'shortage')),
+  work_order_id INTEGER,
+  remark TEXT,
+  inbound_order_id INTEGER,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id),
+  FOREIGN KEY (inbound_order_id) REFERENCES inbound_orders(id),
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_po_status ON purchase_orders(status);
+
+CREATE TABLE IF NOT EXISTS purchase_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purchase_order_id INTEGER NOT NULL,
+  material_id INTEGER NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  unit_price REAL,
+  remark TEXT,
+  FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_po_items_order ON purchase_items(purchase_order_id);
+
+CREATE TABLE IF NOT EXISTS kit_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_no TEXT NOT NULL UNIQUE,
+  work_order_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft'
+    CHECK (status IN ('draft', 'issued', 'cancelled')),
+  outbound_order_id INTEGER,
+  remark TEXT,
+  created_by INTEGER,
+  issued_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id),
+  FOREIGN KEY (outbound_order_id) REFERENCES outbound_orders(id),
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_kit_wo ON kit_orders(work_order_id);
+
+CREATE TABLE IF NOT EXISTS kit_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kit_order_id INTEGER NOT NULL,
+  material_id INTEGER NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  remark TEXT,
+  FOREIGN KEY (kit_order_id) REFERENCES kit_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_kit_items_order ON kit_items(kit_order_id);
+
+CREATE TABLE IF NOT EXISTS work_order_shipments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  ship_date TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  express_no TEXT,
+  remark TEXT,
+  outbound_order_id INTEGER,
+  stocked INTEGER NOT NULL DEFAULT 0 CHECK (stocked IN (0, 1)),
+  operator_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (outbound_order_id) REFERENCES outbound_orders(id),
+  FOREIGN KEY (operator_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_ship_wo ON work_order_shipments(work_order_id);
+  `);
+  console.log(`[db] 已迁移二期表: ${missing.join(', ')}`);
 }
 
 const runningDirectly =

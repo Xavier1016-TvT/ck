@@ -4,6 +4,7 @@ import {
   getCategoryLabel,
   isValidCategory,
   isValidSubcategory,
+  resolveCategoryCode,
 } from '../constants/categories.js';
 
 function mapMaterial(row) {
@@ -43,7 +44,7 @@ function normalizePayload(body, { partial = false } = {}) {
     data.package = body.package != null ? String(body.package).trim() : null;
   }
   if (!partial || body.category !== undefined) {
-    data.category = body.category;
+    data.category = resolveCategoryCode(body.category);
   }
   if (!partial || body.subcategory !== undefined) {
     data.subcategory =
@@ -110,7 +111,7 @@ export function listMaterials(query = {}) {
   }
   if (query.category) {
     where.push('category = ?');
-    params.push(query.category);
+    params.push(resolveCategoryCode(query.category));
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -265,6 +266,60 @@ export function updateMaterialStatus(id, status) {
 }
 
 /**
+ * 删除物料档案（导入/手工新建均可）
+ * 有库存、批次或业务单据引用时不允许删
+ */
+export function deleteMaterial(id) {
+  const db = getDb();
+  const mid = Number(id);
+  const current = db.prepare('SELECT id, material_code FROM materials WHERE id = ?').get(mid);
+  if (!current) throw new AppError('物料不存在', 404);
+
+  const qty = Number(
+    db.prepare('SELECT IFNULL(quantity, 0) AS q FROM inventory WHERE material_id = ?').get(mid)
+      ?.q || 0
+  );
+  if (qty > 0) {
+    throw new AppError(`物料 ${current.material_code} 仍有库存 ${qty}，不能删除`, 400);
+  }
+
+  const batchCnt = Number(
+    db.prepare('SELECT COUNT(*) AS c FROM inventory_batches WHERE material_id = ?').get(mid).c
+  );
+  if (batchCnt > 0) {
+    throw new AppError(`物料 ${current.material_code} 仍有批次记录，不能删除`, 400);
+  }
+
+  const inboundCnt = Number(
+    db.prepare('SELECT COUNT(*) AS c FROM inbound_items WHERE material_id = ?').get(mid).c
+  );
+  const outboundCnt = Number(
+    db.prepare('SELECT COUNT(*) AS c FROM outbound_items WHERE material_id = ?').get(mid).c
+  );
+  const adjustCnt = Number(
+    db.prepare('SELECT COUNT(*) AS c FROM adjust_items WHERE material_id = ?').get(mid).c
+  );
+  if (inboundCnt + outboundCnt + adjustCnt > 0) {
+    throw new AppError(
+      `物料 ${current.material_code} 已有入出库/盘点单据，不能删除（可改停用）`,
+      400
+    );
+  }
+
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM inventory WHERE material_id = ?').run(mid);
+    db.prepare('DELETE FROM materials WHERE id = ?').run(mid);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return { id: mid, materialCode: current.material_code };
+}
+
+/**
  * 批量导入编码
  * 已存在编码跳过；返回统计
  */
@@ -277,11 +332,15 @@ export function importMaterials(items) {
     total: items.length,
     created: 0,
     skipped: 0,
+    updated: 0,
     failed: [],
   };
 
   const db = getDb();
-  const findStmt = db.prepare('SELECT id FROM materials WHERE material_code = ?');
+  const findStmt = db.prepare(
+    `SELECT id, material_name, spec, package, subcategory, manufacturer, remark
+     FROM materials WHERE material_code = ?`
+  );
   const insertMaterial = db.prepare(
     `INSERT INTO materials (
       material_code, material_name, spec, package, category, subcategory,
@@ -290,6 +349,17 @@ export function importMaterials(items) {
   );
   const insertInventory = db.prepare(
     `INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`
+  );
+  const patchEmpty = db.prepare(
+    `UPDATE materials SET
+      material_name = CASE WHEN IFNULL(TRIM(material_name),'') = '' THEN ? ELSE material_name END,
+      spec = CASE WHEN IFNULL(TRIM(spec),'') = '' THEN ? ELSE spec END,
+      package = CASE WHEN IFNULL(TRIM(package),'') = '' THEN ? ELSE package END,
+      subcategory = CASE WHEN IFNULL(TRIM(subcategory),'') = '' THEN ? ELSE subcategory END,
+      manufacturer = CASE WHEN IFNULL(TRIM(manufacturer),'') = '' THEN ? ELSE manufacturer END,
+      remark = CASE WHEN IFNULL(TRIM(remark),'') = '' THEN ? ELSE remark END,
+      updated_at = datetime('now', 'localtime')
+     WHERE id = ?`
   );
 
   db.exec('BEGIN');
@@ -301,8 +371,36 @@ export function importMaterials(items) {
         const data = normalizePayload(row, { partial: false });
         validateMaterialData(data, { requireAll: true });
 
-        if (findStmt.get(data.material_code)) {
-          result.skipped += 1;
+        const existing = findStmt.get(data.material_code);
+        if (existing) {
+          const beforeEmpty =
+            !existing.spec ||
+            !String(existing.spec).trim() ||
+            !existing.package ||
+            !String(existing.package).trim() ||
+            !existing.manufacturer ||
+            !String(existing.manufacturer).trim();
+          const hasFill =
+            (data.spec && String(data.spec).trim()) ||
+            (data.package && String(data.package).trim()) ||
+            (data.manufacturer && String(data.manufacturer).trim()) ||
+            (data.subcategory && String(data.subcategory).trim()) ||
+            (data.remark && String(data.remark).trim());
+
+          if (beforeEmpty && hasFill) {
+            patchEmpty.run(
+              data.material_name || existing.material_name,
+              data.spec ?? null,
+              data.package ?? null,
+              data.subcategory ?? null,
+              data.manufacturer ?? null,
+              data.remark ?? null,
+              existing.id
+            );
+            result.updated += 1;
+          } else {
+            result.skipped += 1;
+          }
           continue;
         }
 

@@ -28,6 +28,9 @@ function emptyRow(key = Date.now()) {
   return {
     key,
     materialId: undefined,
+    materialCode: '',
+    spec: '',
+    package: '',
     quantity: 1,
     supplierName: '',
     brand: '',
@@ -75,12 +78,14 @@ export default function InboundEditPage() {
           (data.items || []).map((it, idx) => ({
             key: idx + 1,
             materialId: it.materialId,
+            materialCode: it.materialCode || '',
+            spec: it.spec || '',
+            package: it.package || '',
             quantity: it.quantity,
             supplierName: it.supplierName || '',
             brand: it.brand || '',
             expressNo: it.expressNo || '',
             remark: it.remark || '',
-            label: `${it.materialCode} | ${it.materialName}`,
           }))
         );
       })
@@ -144,27 +149,48 @@ export default function InboundEditPage() {
   }
 
   const columns = [
+    ...(readonly
+      ? []
+      : [
+          {
+            title: '选择物料',
+            dataIndex: 'materialId',
+            width: 260,
+            render: (v, row, index) => (
+              <MaterialSelect
+                value={v}
+                onChange={(mid, mat) => {
+                  patchRow(index, {
+                    materialId: mid,
+                    materialCode: mat?.materialCode || '',
+                    spec: mat?.spec || '',
+                    package: mat?.package || '',
+                    brand: mat?.brand || row.brand || '',
+                  });
+                }}
+              />
+            ),
+          },
+        ]),
     {
-      title: '物料',
-      dataIndex: 'materialId',
-      width: 320,
-      render: (v, row, index) =>
-        readonly ? (
-          row.label || v
-        ) : (
-          <MaterialSelect
-            value={v}
-            onChange={(mid, mat) => {
-              patchRow(index, {
-                materialId: mid,
-                brand: mat?.brand || row.brand || '',
-                label: mat
-                  ? `${mat.materialCode} | ${mat.materialName}`
-                  : row.label,
-              });
-            }}
-          />
-        ),
+      title: '编码',
+      dataIndex: 'materialCode',
+      width: 120,
+      render: (v) => v || '-',
+    },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 160,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
+      title: '规格',
+      dataIndex: 'package',
+      width: 120,
+      ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: '数量',
@@ -185,7 +211,7 @@ export default function InboundEditPage() {
     {
       title: '供应商',
       dataIndex: 'supplierName',
-      width: 200,
+      width: 180,
       render: (v, row, index) =>
         readonly ? (
           v || '-'
@@ -207,7 +233,7 @@ export default function InboundEditPage() {
     {
       title: '快递单号',
       dataIndex: 'expressNo',
-      width: 200,
+      width: 180,
       render: (v, row, index) =>
         readonly ? (
           v || '-'
@@ -218,7 +244,7 @@ export default function InboundEditPage() {
     {
       title: '备注',
       dataIndex: 'remark',
-      width: 200,
+      width: 160,
       render: (v, row, index) =>
         readonly ? (
           v || '-'
@@ -253,6 +279,7 @@ export default function InboundEditPage() {
           <Title level={3} style={{ margin: 0 }}>
             {isNew ? '新建入库单' : readonly ? '入库单详情' : '编辑入库单'}
           </Title>
+          {orderNo ? <Text type="secondary">单号 {orderNo}</Text> : null}
         </div>
         <Space>
           <Button onClick={() => navigate('/inbounds')}>返回</Button>
@@ -293,7 +320,7 @@ export default function InboundEditPage() {
         pagination={false}
         columns={columns}
         dataSource={items}
-        scroll={{ x: 1240 }}
+        scroll={{ x: 1500 }}
         footer={
           readonly
             ? undefined

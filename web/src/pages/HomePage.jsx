@@ -7,6 +7,7 @@ const { Title, Paragraph } = Typography;
 export default function HomePage() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const isAdmin = user?.role === 'admin';
 
   return (
     <div>
@@ -14,20 +15,44 @@ export default function HomePage() {
         工作台
       </Title>
       <Paragraph type="secondary">
-        你好，{user?.displayName || user?.username}。档案在「档案管理」，出入库在「库存业务」。
+        你好，{user?.displayName || user?.username}。二期雏形已挂上产品/BOM/生产/采购，本地跑即可。
       </Paragraph>
 
       <Row gutter={[16, 16]}>
         <Col xs={24} md={8}>
           <Card
-            title="档案管理"
+            title="生产看板"
             extra={
-              <Button type="link" onClick={() => navigate('/materials')}>
+              <Button type="link" onClick={() => navigate('/dashboard')}>
                 进入
               </Button>
             }
           >
-            物料档案{user?.role === 'admin' ? '、用户档案' : ''}
+            五步流程：BOM → 匹配 → 采购 → 配料 → 贴回结单
+          </Card>
+        </Col>
+        <Col xs={24} md={8}>
+          <Card
+            title="档案管理"
+            extra={
+              <Button type="link" onClick={() => navigate('/products')}>
+                进入
+              </Button>
+            }
+          >
+            产品档案、BOM 资料{isAdmin ? '、物料/用户' : ''}
+          </Card>
+        </Col>
+        <Col xs={24} md={8}>
+          <Card
+            title="生产 / 采购"
+            extra={
+              <Button type="link" onClick={() => navigate('/production')}>
+                进入
+              </Button>
+            }
+          >
+            生产单、配料单、采购单
           </Card>
         </Col>
         <Col xs={24} md={8}>
@@ -39,7 +64,19 @@ export default function HomePage() {
               </Button>
             }
           >
-            查当前库存，快捷入库/出库/看流水
+            查当前库存，快捷出入库
+          </Card>
+        </Col>
+        <Col xs={24} md={8}>
+          <Card
+            title="待入库"
+            extra={
+              <Button type="link" onClick={() => navigate('/pending-stock')}>
+                进入
+              </Button>
+            }
+          >
+            采购待入库 / 生产待入库
           </Card>
         </Col>
         <Col xs={24} md={8}>

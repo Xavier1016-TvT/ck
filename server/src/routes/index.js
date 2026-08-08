@@ -9,6 +9,14 @@ import adjustsRouter from './adjusts.js';
 import inventoryRouter from './inventory.js';
 import stockTransactionsRouter from './stockTransactions.js';
 import usersRouter from './users.js';
+import maintenanceRouter from './maintenance.js';
+import productsRouter from './products.js';
+import bomsRouter from './boms.js';
+import workOrdersRouter from './workOrders.js';
+import purchasesRouter from './purchases.js';
+import kitsRouter from './kits.js';
+import pendingStockRouter from './pendingStock.js';
+import dashboardRouter from './dashboard.js';
 
 const router = Router();
 
@@ -17,10 +25,18 @@ router.use('/meta', metaRouter);
 router.use('/auth', authRouter);
 router.use('/materials', materialsRouter);
 router.use('/users', usersRouter);
+router.use('/maintenance', maintenanceRouter);
 router.use('/inbounds', inboundsRouter);
 router.use('/outbounds', outboundsRouter);
 router.use('/adjusts', adjustsRouter);
 router.use('/inventory', inventoryRouter);
 router.use('/stock-transactions', stockTransactionsRouter);
+router.use('/products', productsRouter);
+router.use('/boms', bomsRouter);
+router.use('/work-orders', workOrdersRouter);
+router.use('/purchases', purchasesRouter);
+router.use('/kits', kitsRouter);
+router.use('/pending-stock', pendingStockRouter);
+router.use('/dashboard', dashboardRouter);
 
 export default router;

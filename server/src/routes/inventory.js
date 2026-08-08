@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { ok } from '../utils/response.js';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, authorize } from '../middleware/auth.js';
 import { listInventory } from '../services/stockQueryService.js';
-import { listBatchesByMaterial } from '../services/inventoryService.js';
+import { convertMaterialStock, listBatchesByMaterial } from '../services/inventoryService.js';
 import { AppError } from '../utils/AppError.js';
 
 const router = Router();
@@ -11,6 +11,19 @@ router.use(authenticate);
 router.get('/', (req, res, next) => {
   try {
     return ok(res, listInventory(req.query));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** 物料转换：错误编码库存转到正确编码 */
+router.post('/convert', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = convertMaterialStock({
+      ...(req.body || {}),
+      operatorId: req.user.id,
+    });
+    return ok(res, data, '转换成功');
   } catch (err) {
     return next(err);
   }

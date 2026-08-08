@@ -101,13 +101,20 @@ export function listInbounds(query = {}) {
   const q = String(query.q || '').trim();
   if (q) {
     where.push(
-      `(m.material_code LIKE ?
-        OR m.material_name LIKE ?
-        OR IFNULL(m.spec,'') LIKE ?
-        OR IFNULL(m.package,'') LIKE ?
-        OR IFNULL(ii.supplier_name,'') LIKE ?
-        OR IFNULL(ii.brand,'') LIKE ?
-        OR IFNULL(ii.express_no,'') LIKE ?)`
+      `EXISTS (
+        SELECT 1 FROM inbound_items ii2
+        JOIN materials m2 ON m2.id = ii2.material_id
+        WHERE ii2.inbound_order_id = o.id
+          AND (
+            m2.material_code LIKE ?
+            OR m2.material_name LIKE ?
+            OR IFNULL(m2.spec,'') LIKE ?
+            OR IFNULL(m2.package,'') LIKE ?
+            OR IFNULL(ii2.supplier_name,'') LIKE ?
+            OR IFNULL(ii2.brand,'') LIKE ?
+            OR IFNULL(ii2.express_no,'') LIKE ?
+          )
+      )`
     );
     const like = `%${q}%`;
     params.push(like, like, like, like, like, like, like);
@@ -115,43 +122,54 @@ export function listInbounds(query = {}) {
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const db = getDb();
-  const fromSql = `
-    FROM inbound_items ii
-    JOIN inbound_orders o ON o.id = ii.inbound_order_id
-    JOIN materials m ON m.id = ii.material_id
-  `;
-  const total = db.prepare(`SELECT COUNT(*) AS cnt ${fromSql} ${whereSql}`).get(...params).cnt;
+  const total = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM inbound_orders o ${whereSql}`)
+    .get(...params).cnt;
   const rows = db
     .prepare(
-      `SELECT ii.id AS item_id, ii.quantity, ii.supplier_name, ii.brand, ii.express_no, ii.remark,
-              o.id AS order_id, o.order_no, o.status, o.inbound_type, o.created_at,
+      `SELECT o.id AS order_id, o.order_no, o.status, o.inbound_type, o.created_at,
+              cnt.item_count,
+              ii.id AS item_id, ii.quantity, ii.supplier_name, ii.brand, ii.express_no, ii.remark,
               m.material_code, m.material_name, m.spec, m.package
-       ${fromSql}
+       FROM inbound_orders o
+       LEFT JOIN (
+         SELECT inbound_order_id, COUNT(*) AS item_count
+         FROM inbound_items
+         GROUP BY inbound_order_id
+       ) cnt ON cnt.inbound_order_id = o.id
+       LEFT JOIN inbound_items ii
+         ON ii.inbound_order_id = o.id AND IFNULL(cnt.item_count, 0) = 1
+       LEFT JOIN materials m ON m.id = ii.material_id
        ${whereSql}
-       ORDER BY ii.id DESC
+       ORDER BY o.id DESC
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset);
 
   return {
-    list: rows.map((r) => ({
-      id: r.order_id,
-      itemId: r.item_id,
-      orderNo: r.order_no,
-      status: r.status,
-      inboundType: r.inbound_type,
-      inboundTypeLabel: TYPE_LABEL[r.inbound_type] || r.inbound_type,
-      materialCode: r.material_code,
-      materialName: r.material_name,
-      spec: r.spec,
-      package: r.package,
-      quantity: r.quantity,
-      supplierName: r.supplier_name,
-      brand: r.brand,
-      expressNo: r.express_no,
-      remark: r.remark,
-      createdAt: r.created_at,
-    })),
+    list: rows.map((r) => {
+      const itemCount = Number(r.item_count || 0);
+      const single = itemCount === 1;
+      return {
+        id: r.order_id,
+        itemId: single ? r.item_id : null,
+        itemCount,
+        orderNo: r.order_no,
+        status: r.status,
+        inboundType: r.inbound_type,
+        inboundTypeLabel: TYPE_LABEL[r.inbound_type] || r.inbound_type,
+        materialCode: single ? r.material_code : null,
+        materialName: single ? r.material_name : null,
+        spec: single ? r.spec : null,
+        package: single ? r.package : null,
+        quantity: single ? r.quantity : null,
+        supplierName: single ? r.supplier_name : null,
+        brand: single ? r.brand : null,
+        expressNo: single ? r.express_no : null,
+        remark: single ? r.remark : null,
+        createdAt: r.created_at,
+      };
+    }),
     total,
     page,
     pageSize,

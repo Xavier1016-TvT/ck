@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""将原物料表旧位号编码转换为 6 位新编码对照表（覆盖输出）。"""
+"""将原物料表旧位号编码转换为新编码对照表（覆盖输出）。
+
+包装位（旧料号字母前缀后的 01/02/03）只对 L/D/ZD/Q/U 生效：
+  L / D / ZD / Q : 01=小盘(-X)  02=大盘(-D)
+  U              : 01=托盘(-T)  02=小盘(-X)  03=大盘(-D)
+电阻/电容/LED 的中间两位是封装尺寸，不加 -X/-D/-T。
+新号示例：PL-X0001、SD-D0003、SI-T0001、PR0042。
+"""
 
 from __future__ import annotations
 
@@ -15,6 +22,22 @@ from openpyxl.utils import get_column_letter
 SRC = Path(r"E:\仓库系统\docs\原物料表.xlsx")
 OUT_XLSX = Path(r"E:\仓库系统\docs\物料编码对照表-新6位.xlsx")
 OUT_CSV = Path(r"E:\仓库系统\docs\物料编码对照表-新6位.csv")
+
+# 旧前缀 -> 包装码映射（旧号中字母后两位 01/02/03）
+# 值: {旧包装码: (后缀字母, 中文名)}
+PACK_RULES = {
+    "L": {"01": ("X", "小盘"), "02": ("D", "大盘")},
+    "D": {"01": ("X", "小盘"), "02": ("D", "大盘")},
+    "ZD": {"01": ("X", "小盘"), "02": ("D", "大盘")},
+    "Q": {"01": ("X", "小盘"), "02": ("D", "大盘")},
+    # U04 原为管装，按你的要求并入大盘(-D)
+    "U": {
+        "01": ("T", "托盘"),
+        "02": ("X", "小盘"),
+        "03": ("D", "大盘"),
+        "04": ("D", "大盘(原管装)"),
+    },
+}
 
 # 旧前缀 -> (新前缀, 大类code, 大类名, 子类名, 默认物料名, 备注说明)
 PREFIX_MAP = {
@@ -76,6 +99,23 @@ def old_prefix(code: str) -> str:
             return p
     m = re.match(r"^[A-Z]+", code)
     return m.group(0) if m else "?"
+
+
+def parse_pack_info(old_code: str, old_pref: str) -> tuple[str, str, str]:
+    """从旧料号解析包装。返回 (包装码, 后缀字母, 中文名)；不适用则全空。"""
+    rules = PACK_RULES.get(old_pref)
+    if not rules:
+        return "", "", ""
+    rest = old_code.strip().upper()[len(old_pref) :]
+    m = re.match(r"^(\d{2})", rest)
+    if not m:
+        return "", "", ""
+    pack_code = m.group(1)
+    mapped = rules.get(pack_code)
+    if not mapped:
+        return pack_code, "", f"未知包装码{pack_code}"
+    suffix, label = mapped
+    return pack_code, suffix, label
 
 
 def parse_resistance_ohm(text: str) -> float | None:
@@ -252,32 +292,64 @@ def allocate_resistor_codes(items: list[dict]) -> None:
             it["排序依据"] = f"封装优先；阻值≈{ohm}Ω"
 
 
+def _sort_extra(new_prefix: str, it: dict) -> str:
+    pkg = it["封装"] or "（空）"
+    if new_prefix == "PC":
+        v = parse_cap_pf(it["规格型号"])
+        extra = f"；容值≈{v}pF" if v is not None else ""
+    elif new_prefix == "PL":
+        v = parse_inductance_nh(it["规格型号"])
+        extra = f"；感值≈{v}nH" if v is not None else ""
+    elif new_prefix == "PX":
+        v = parse_freq_mhz(it["规格型号"])
+        extra = f"；频率≈{v}MHz" if v is not None else ""
+    else:
+        extra = f"；旧前缀{it['旧前缀']}"
+    pack = it.get("包装") or ""
+    pack_bit = f"；包装{pack}" if pack else ""
+    return f"封装[{pkg}]优先{extra}{pack_bit}"
+
+
 def allocate_sequential(items: list[dict], new_prefix: str) -> None:
-    items.sort(key=lambda x: value_sort_key(new_prefix, x["规格型号"], x["封装"], x["旧前缀"]))
-    for i, it in enumerate(items, start=1):
+    """同新前缀内编号。有包装后缀的按「前缀-后缀」各自从 0001 起；无包装的仍用 前缀+流水。"""
+    with_pack = [it for it in items if it.get("包装后缀")]
+    plain = [it for it in items if not it.get("包装后缀")]
+
+    # 无包装：SD 里的 LED 等
+    plain.sort(key=lambda x: value_sort_key(new_prefix, x["规格型号"], x["封装"], x["旧前缀"]))
+    for i, it in enumerate(plain, start=1):
         if i > 9999:
             raise RuntimeError(f"{new_prefix} 超过 9999")
         it["新料号"] = f"{new_prefix}{i:04d}"
-        pkg = it["封装"] or "（空）"
-        if new_prefix == "PC":
-            v = parse_cap_pf(it["规格型号"])
-            extra = f"；容值≈{v}pF" if v is not None else ""
-        elif new_prefix == "PL":
-            v = parse_inductance_nh(it["规格型号"])
-            extra = f"；感值≈{v}nH" if v is not None else ""
-        elif new_prefix == "PX":
-            v = parse_freq_mhz(it["规格型号"])
-            extra = f"；频率≈{v}MHz" if v is not None else ""
-        else:
-            extra = f"；旧前缀{it['旧前缀']}"
-        it["排序依据"] = f"封装[{pkg}]优先{extra}"
+        it["排序依据"] = _sort_extra(new_prefix, it)
+
+    # 有包装：PL-X / PL-D / SI-T … 各自流水
+    by_suffix: dict[str, list[dict]] = defaultdict(list)
+    for it in with_pack:
+        by_suffix[it["包装后缀"]].append(it)
+
+    # 后缀顺序：托盘T → 小盘X → 大盘D，其余按字母
+    suffix_order = {"T": 0, "X": 1, "D": 2}
+    for suffix in sorted(by_suffix.keys(), key=lambda s: (suffix_order.get(s, 9), s)):
+        group = by_suffix[suffix]
+        group.sort(key=lambda x: value_sort_key(new_prefix, x["规格型号"], x["封装"], x["旧前缀"]))
+        for i, it in enumerate(group, start=1):
+            if i > 9999:
+                raise RuntimeError(f"{new_prefix}-{suffix} 超过 9999")
+            it["新料号"] = f"{new_prefix}-{suffix}{i:04d}"
+            it["排序依据"] = _sort_extra(new_prefix, it)
 
 
-def needs_review(remark: str, sub: str) -> str:
+def needs_review(remark: str, sub: str, old_pref: str, pack_suffix: str, pack_label: str) -> str:
     if not sub:
         return "是"
     keys = ("子类留空", "请人工", "确认")
     if any(k in remark for k in keys):
+        return "是"
+    # 适用包装规则却没解析出合法后缀
+    if old_pref in PACK_RULES and not pack_suffix:
+        return "是"
+    if pack_label.startswith("未知包装"):
         return "是"
     return ""
 
@@ -301,6 +373,7 @@ def main():
             unknown.append((old, origin_name, origin_spec))
             continue
         new_pref, cat, cat_label, sub, mat_name, remark = PREFIX_MAP[pref]
+        pack_code, pack_suffix, pack_label = parse_pack_info(old, pref)
         spec_model = origin_name.replace("\n", " ")
         package = normalize_package(origin_spec)
         items.append(
@@ -310,13 +383,16 @@ def main():
                 "旧前缀": pref,
                 "规格型号": spec_model,
                 "封装": package,
+                "旧包装码": pack_code,
+                "包装后缀": pack_suffix,
+                "包装": pack_label if pack_suffix else "",
                 "新前缀": new_pref,
                 "大类代码": cat,
                 "大类": cat_label,
                 "子类": sub,
                 "物料名称": mat_name,
                 "映射说明": remark,
-                "需人工确认": needs_review(remark, sub),
+                "需人工确认": needs_review(remark, sub, pref, pack_suffix, pack_label),
                 "新料号": "",
                 "排序依据": "",
             }
@@ -342,6 +418,8 @@ def main():
         "物料名称",
         "规格型号",
         "封装",
+        "包装",
+        "旧包装码",
         "大类",
         "大类代码",
         "子类",
@@ -380,6 +458,8 @@ def main():
             it["物料名称"],
             it["规格型号"],
             it["封装"],
+            it["包装"],
+            it["旧包装码"],
             it["大类"],
             it["大类代码"],
             it["子类"],
@@ -398,7 +478,7 @@ def main():
             cell.border = thin
             cell.alignment = Alignment(vertical="center", wrap_text=True)
 
-    widths = [10, 12, 8, 12, 36, 22, 12, 14, 14, 28, 26, 10, 8]
+    widths = [12, 12, 8, 12, 36, 22, 8, 8, 12, 14, 14, 32, 26, 10, 8]
     for i, w in enumerate(widths, 1):
         out_ws.column_dimensions[get_column_letter(i)].width = w
     out_ws.freeze_panes = "A2"
@@ -423,23 +503,44 @@ def main():
     for line in [
         "字段：原表「名称」→规格型号；原表「规格」→封装",
         "排序：同一新前缀内先按封装归类/大小，再按阻值/容值等",
+        "包装（仅 L/D/ZD/Q/U）：读旧号字母后两位，写进新号两个字母后的 -X/-D/-T",
+        "  L/D/ZD/Q：01小盘→-X  02大盘→-D    例 L01601→PL-X0001；L02704→PL-D0001",
+        "  U芯片：01托盘→-T  02小盘→-X  03大盘→-D  04管装→并入-D    例 U01101→SI-T0001；U04101→SI-D…",
+        "电阻R/电容C/LED 的中间两位是封装尺寸，不加 -X/-D/-T，仍如 PR0042、PC0010、SD0001",
         "蜂鸣器BZ→连接器CW；模块M→PCBA(A1)；天线ANT/铜条CB/继电器K→开关类",
-        "LED→二极管SD；电阻号段：0001-0199(≤1K)/0200-0399/0400-0599/0600-0799/0800+",
-        "黄色行=需人工确认（多为子类留空的边界物料）",
+        "LED→二极管SD（无包装后缀）；电阻号段：0001-0199(≤1K)/0200-0399/0400-0599/0600-0799/0800+",
+        "黄色行=需人工确认（子类留空，或包装码解析失败）",
     ]:
         rule_ws.append([line])
-    rule_ws.column_dimensions["A"].width = 100
+    rule_ws.column_dimensions["A"].width = 110
 
-    try:
-        out_wb.save(OUT_XLSX)
-        tmp = OUT_XLSX.with_suffix(".tmp.xlsx")
-        if tmp.exists():
-            tmp.unlink()
-    except PermissionError:
-        tmp = OUT_XLSX.with_suffix(".tmp.xlsx")
-        out_wb.save(tmp)
-        print(f"WARN: 原 xlsx 被占用，已写入临时文件: {tmp}")
-        print("请关闭 Excel 中的对照表后，把 .tmp.xlsx 改名为正式文件，或告知我再覆盖。")
+    xlsx_saved = None
+    for candidate in [
+        OUT_XLSX,
+        OUT_XLSX.with_name(OUT_XLSX.stem + ".tmp.xlsx"),
+        OUT_XLSX.with_name(OUT_XLSX.stem + "-新.xlsx"),
+    ]:
+        try:
+            out_wb.save(candidate)
+            xlsx_saved = candidate
+            break
+        except PermissionError:
+            continue
+    if xlsx_saved == OUT_XLSX:
+        for stale in (
+            OUT_XLSX.with_name(OUT_XLSX.stem + ".tmp.xlsx"),
+            OUT_XLSX.with_name(OUT_XLSX.stem + "-新.xlsx"),
+        ):
+            if stale.exists():
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+    elif xlsx_saved is not None:
+        print(f"WARN: 原 xlsx 被占用，已写入: {xlsx_saved}")
+        print("请关闭 Excel 后告诉我，我再盖回正式文件。")
+    else:
+        print("WARN: 所有 xlsx 目标都被占用，跳过 Excel，仅更新 CSV。")
 
     with OUT_CSV.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=headers, extrasaction="ignore")
@@ -453,6 +554,8 @@ def main():
                     "物料名称": it["物料名称"],
                     "规格型号": it["规格型号"],
                     "封装": it["封装"],
+                    "包装": it["包装"],
+                    "旧包装码": it["旧包装码"],
                     "大类": it["大类"],
                     "大类代码": it["大类代码"],
                     "子类": it["子类"],

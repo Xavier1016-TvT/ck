@@ -58,6 +58,16 @@ router.put('/:id', authorize('admin', 'warehouse'), (req, res, next) => {
   }
 });
 
+/** DELETE /api/materials/:id */
+router.delete('/:id', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = materialService.deleteMaterial(req.params.id);
+    return ok(res, data, '已删除');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 /** PATCH /api/materials/:id/status */
 router.patch('/:id/status', authorize('admin', 'warehouse'), (req, res, next) => {
   try {

@@ -14,6 +14,13 @@ import {
   FolderOutlined,
   TeamOutlined,
   ArrowLeftOutlined,
+  SwapOutlined,
+  ShoppingCartOutlined,
+  ToolOutlined,
+  DashboardOutlined,
+  FileTextOutlined,
+  ClusterOutlined,
+  HourglassOutlined,
 } from '@ant-design/icons';
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
@@ -33,10 +40,18 @@ const roleLabel = {
 function resolveSelected(pathname) {
   if (pathname.startsWith('/materials')) return '/materials';
   if (pathname.startsWith('/users')) return '/users';
+  if (pathname.startsWith('/products')) return '/products';
+  if (pathname.startsWith('/boms')) return '/boms';
+  if (pathname.startsWith('/production')) return '/production';
+  if (pathname.startsWith('/purchases')) return '/purchases';
+  if (pathname.startsWith('/kits')) return '/kits';
+  if (pathname.startsWith('/dashboard')) return '/dashboard';
+  if (pathname.startsWith('/pending-stock')) return '/pending-stock';
   if (pathname.startsWith('/inventory')) return '/inventory';
   if (pathname.startsWith('/inbounds')) return '/inbounds';
   if (pathname.startsWith('/outbounds')) return '/outbounds';
   if (pathname.startsWith('/adjusts')) return '/adjusts';
+  if (pathname.startsWith('/material-convert')) return '/material-convert';
   if (pathname.startsWith('/stock-transactions')) return '/stock-transactions';
   if (pathname.startsWith('/home')) return '/home';
   return pathname;
@@ -71,22 +86,134 @@ export default function AppLayout() {
     });
   }
 
+  const menuItems = [
+    {
+      key: '/home',
+      icon: <HomeOutlined />,
+      label: '工作台',
+      onClick: () => navigate('/home'),
+    },
+    {
+      key: '/dashboard',
+      icon: <DashboardOutlined />,
+      label: '生产看板',
+      onClick: () => navigate('/dashboard'),
+    },
+  ];
+
   const archiveChildren = [
     {
-      key: '/materials',
-      icon: <AppstoreOutlined />,
-      label: '物料档案',
-      onClick: () => navigate('/materials'),
+      key: '/products',
+      icon: <ClusterOutlined />,
+      label: '产品档案',
+      onClick: () => navigate('/products'),
+    },
+    {
+      key: '/boms',
+      icon: <FileTextOutlined />,
+      label: 'BOM 资料',
+      onClick: () => navigate('/boms'),
     },
   ];
   if (isAdmin) {
-    archiveChildren.push({
-      key: '/users',
-      icon: <TeamOutlined />,
-      label: '用户档案',
-      onClick: () => navigate('/users'),
-    });
+    archiveChildren.push(
+      {
+        key: '/materials',
+        icon: <AppstoreOutlined />,
+        label: '物料档案',
+        onClick: () => navigate('/materials'),
+      },
+      {
+        key: '/users',
+        icon: <TeamOutlined />,
+        label: '用户档案',
+        onClick: () => navigate('/users'),
+      }
+    );
   }
+
+  menuItems.push(
+    {
+      key: 'archive',
+      icon: <FolderOutlined />,
+      label: '档案管理',
+      children: archiveChildren,
+    },
+    {
+      key: 'production-group',
+      icon: <ToolOutlined />,
+      label: '生产管理',
+      children: [
+        {
+          key: '/production',
+          icon: <ToolOutlined />,
+          label: '生产单',
+          onClick: () => navigate('/production'),
+        },
+        {
+          key: '/kits',
+          icon: <ExportOutlined />,
+          label: '配料单',
+          onClick: () => navigate('/kits'),
+        },
+      ],
+    },
+    {
+      key: '/purchases',
+      icon: <ShoppingCartOutlined />,
+      label: '采购管理',
+      onClick: () => navigate('/purchases'),
+    },
+    {
+      key: 'stock',
+      icon: <AccountBookOutlined />,
+      label: '库存业务',
+      children: [
+        {
+          key: '/inventory',
+          icon: <UnorderedListOutlined />,
+          label: '库存总览',
+          onClick: () => navigate('/inventory'),
+        },
+        {
+          key: '/pending-stock',
+          icon: <HourglassOutlined />,
+          label: '待入库',
+          onClick: () => navigate('/pending-stock'),
+        },
+        {
+          key: '/inbounds',
+          icon: <InboxOutlined />,
+          label: '入库单',
+          onClick: () => navigate('/inbounds'),
+        },
+        {
+          key: '/outbounds',
+          icon: <ExportOutlined />,
+          label: '出库单',
+          onClick: () => navigate('/outbounds'),
+        },
+        {
+          key: '/adjusts',
+          icon: <DiffOutlined />,
+          label: '盘点调整',
+          onClick: () => navigate('/adjusts'),
+        },
+        {
+          key: '/material-convert',
+          icon: <SwapOutlined />,
+          label: '物料转换',
+          onClick: () => navigate('/material-convert'),
+        },
+      ],
+    },
+    {
+      key: '/stock-transactions',
+      icon: <UnorderedListOutlined />,
+      label: '库存流水',
+      onClick: () => navigate('/stock-transactions'),
+    }
+  );
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -122,64 +249,16 @@ export default function AppLayout() {
           }}
         >
           <DatabaseOutlined />
-          {!collapsed ? <span>库存系统</span> : null}
+          {!collapsed ? <span>SMT 物料系统</span> : null}
         </div>
         <Menu
           mode="inline"
           inlineCollapsed={collapsed}
           selectedKeys={[selected === '/' ? '/home' : selected]}
-          defaultOpenKeys={collapsed ? [] : ['archive', 'stock']}
-          items={[
-            {
-              key: '/home',
-              icon: <HomeOutlined />,
-              label: '工作台',
-              onClick: () => navigate('/home'),
-            },
-            {
-              key: 'archive',
-              icon: <FolderOutlined />,
-              label: '档案管理',
-              children: archiveChildren,
-            },
-            {
-              key: 'stock',
-              icon: <AccountBookOutlined />,
-              label: '库存业务',
-              children: [
-                {
-                  key: '/inventory',
-                  icon: <UnorderedListOutlined />,
-                  label: '库存总览',
-                  onClick: () => navigate('/inventory'),
-                },
-                {
-                  key: '/inbounds',
-                  icon: <InboxOutlined />,
-                  label: '入库单',
-                  onClick: () => navigate('/inbounds'),
-                },
-                {
-                  key: '/outbounds',
-                  icon: <ExportOutlined />,
-                  label: '出库单',
-                  onClick: () => navigate('/outbounds'),
-                },
-                {
-                  key: '/adjusts',
-                  icon: <DiffOutlined />,
-                  label: '盘点调整',
-                  onClick: () => navigate('/adjusts'),
-                },
-              ],
-            },
-            {
-              key: '/stock-transactions',
-              icon: <UnorderedListOutlined />,
-              label: '库存流水',
-              onClick: () => navigate('/stock-transactions'),
-            },
-          ]}
+          defaultOpenKeys={
+            collapsed ? [] : ['archive', 'stock', 'production-group']
+          }
+          items={menuItems}
         />
       </Sider>
       <Layout>

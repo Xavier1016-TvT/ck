@@ -27,3 +27,7 @@ export function resetUserPassword(id, payload) {
     body: JSON.stringify(payload),
   });
 }
+
+export function deleteUser(id) {
+  return request(`/api/users/${id}`, { method: 'DELETE' });
+}

@@ -7,7 +7,14 @@
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
-    "db:init": "node src/db/init.js"
+    "db:init": "node src/db/init.js",
+    "backup": "node scripts/backup-db-file.js",
+    "backup:remote": "node scripts/backup-db-file.js --remote",
+    "db:backup": "node scripts/backup-db-file.js",
+    "db:backup:remote": "node scripts/backup-db-file.js --remote",
+    "db:restore": "node scripts/restore-db-file.js",
+    "predeploy:check": "node scripts/pre-deploy-check.js --strict-prod-path",
+    "predeploy:check:local": "node scripts/pre-deploy-check.js --local"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -14,7 +14,6 @@ import {
 import { PlusOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import MaterialSelect from '../../components/MaterialSelect';
-import { fetchMaterials } from '../../api/materials';
 import {
   confirmAdjust,
   createAdjust,
@@ -24,7 +23,7 @@ import {
 } from '../../api/stock';
 import { useAuth } from '../../auth/AuthContext';
 
-const { Title, Text } = Typography;
+const { Title } = Typography;
 
 export default function AdjustEditPage() {
   const { id } = useParams();
@@ -33,7 +32,17 @@ export default function AdjustEditPage() {
   const { user } = useAuth();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [form] = Form.useForm();
-  const [items, setItems] = useState([{ key: 1, materialId: undefined, bookQuantity: 0, actualQuantity: 0 }]);
+  const [items, setItems] = useState([
+    {
+      key: 1,
+      materialId: undefined,
+      materialCode: '',
+      spec: '',
+      package: '',
+      bookQuantity: 0,
+      actualQuantity: 0,
+    },
+  ]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [readonly, setReadonly] = useState(false);
@@ -58,10 +67,12 @@ export default function AdjustEditPage() {
           (data.items || []).map((it, idx) => ({
             key: idx + 1,
             materialId: it.materialId,
+            materialCode: it.materialCode || '',
+            spec: it.spec || '',
+            package: it.package || '',
             bookQuantity: it.bookQuantity,
             actualQuantity: it.actualQuantity,
             remark: it.remark,
-            label: `${it.materialCode} | ${it.materialName}`,
           }))
         );
       })
@@ -84,9 +95,11 @@ export default function AdjustEditPage() {
     next[index] = {
       ...next[index],
       materialId,
+      materialCode: material?.materialCode || '',
+      spec: material?.spec || '',
+      package: material?.package || '',
       bookQuantity: book,
       actualQuantity: book,
-      label: material ? `${material.materialCode} | ${material.materialName}` : next[index].label,
     };
     setItems(next);
   }
@@ -128,18 +141,40 @@ export default function AdjustEditPage() {
   }
 
   const columns = [
+    ...(readonly
+      ? []
+      : [
+          {
+            title: '选择物料',
+            dataIndex: 'materialId',
+            width: 260,
+            render: (v, row, index) => (
+              <MaterialSelect
+                value={v}
+                onChange={(mid, material) => handleMaterialChange(index, mid, material)}
+              />
+            ),
+          },
+        ]),
     {
-      title: '物料',
-      dataIndex: 'materialId',
-      render: (v, row, index) =>
-        readonly ? (
-          row.label || v
-        ) : (
-          <MaterialSelect
-            value={v}
-            onChange={(mid, material) => handleMaterialChange(index, mid, material)}
-          />
-        ),
+      title: '编码',
+      dataIndex: 'materialCode',
+      width: 120,
+      render: (v) => v || '-',
+    },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 160,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
+      title: '规格',
+      dataIndex: 'package',
+      width: 120,
+      ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: '账面数量',
@@ -222,9 +257,8 @@ export default function AdjustEditPage() {
       <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
         <div>
           <Title level={3} style={{ margin: 0 }}>
-            {isNew ? '新建盘点调整' : readonly ? '调整单详情' : '编辑调整单'}
+            {isNew ? '新建盘点调整' : readonly ? '盘点详情' : '编辑盘点'}
           </Title>
-          {orderNo ? <Text type="secondary">单号：{orderNo}</Text> : null}
         </div>
         <Space>
           <Button onClick={() => navigate('/adjusts')}>返回</Button>
@@ -267,6 +301,7 @@ export default function AdjustEditPage() {
         pagination={false}
         columns={columns}
         dataSource={items}
+        scroll={{ x: 1300 }}
         footer={
           readonly
             ? undefined
@@ -278,7 +313,15 @@ export default function AdjustEditPage() {
                   onClick={() =>
                     setItems((prev) => [
                       ...prev,
-                      { key: Date.now(), materialId: undefined, bookQuantity: 0, actualQuantity: 0 },
+                      {
+                        key: Date.now(),
+                        materialId: undefined,
+                        materialCode: '',
+                        spec: '',
+                        package: '',
+                        bookQuantity: 0,
+                        actualQuantity: 0,
+                      },
                     ])
                   }
                 >

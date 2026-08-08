@@ -25,6 +25,12 @@ export function updateMaterial(id, payload) {
   });
 }
 
+export function deleteMaterial(id) {
+  return request(`/api/materials/${id}`, {
+    method: 'DELETE',
+  });
+}
+
 export function importMaterials(items) {
   return request('/api/materials/import', {
     method: 'POST',

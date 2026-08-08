@@ -23,6 +23,10 @@ const STATUS = {
   confirmed: { color: 'green', text: '已确认' },
 };
 
+function multiHint(row) {
+  return row.itemCount > 1 ? `共 ${row.itemCount} 条明细` : null;
+}
+
 export default function AdjustListPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -68,7 +72,7 @@ export default function AdjustListPage() {
       }
       const result = await importAdjust({ items });
       const failHint = result.failed?.length ? `，跳过 ${result.failed.length} 条` : '';
-      message.success(`盘点成功 ${result.imported} 行，单号 ${result.order?.orderNo || ''}${failHint}`);
+      message.success(`盘点成功 ${result.imported} 行${failHint}`);
       loadData({ page: 1 });
     } catch (err) {
       message.error(err.message || '导入失败');
@@ -79,24 +83,61 @@ export default function AdjustListPage() {
   }
 
   const columns = [
-    { title: '单号', dataIndex: 'orderNo', width: 140 },
-    { title: '类型', dataIndex: 'adjustTypeLabel', width: 90 },
-    { title: '原因', dataIndex: 'reason', ellipsis: true },
-    { title: '明细行', dataIndex: 'itemCount', width: 80 },
+    {
+      title: '编码',
+      dataIndex: 'materialCode',
+      width: 120,
+      render: (v, row) => multiHint(row) || v || '-',
+    },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 140,
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '规格',
+      dataIndex: 'package',
+      width: 110,
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '盘点数量',
+      dataIndex: 'actualQuantity',
+      width: 100,
+      render: (v, row) => (row.itemCount > 1 ? '-' : <strong>{v}</strong>),
+    },
+    {
+      title: '备注',
+      dataIndex: 'remark',
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '日期',
+      dataIndex: 'createdAt',
+      width: 110,
+      render: (v) => (v ? String(v).slice(0, 10) : '-'),
+    },
     {
       title: '状态',
       dataIndex: 'status',
       width: 90,
       render: (v) => <Tag color={STATUS[v]?.color}>{STATUS[v]?.text || v}</Tag>,
     },
-    { title: '创建时间', dataIndex: 'createdAt', width: 160 },
     {
       title: '操作',
       width: 200,
       render: (_, row) => (
         <Space>
           <Button type="link" size="small" onClick={() => navigate(`/adjusts/${row.id}`)}>
-            {row.status === 'draft' && canEdit ? '编辑' : '查看'}
+            {row.itemCount > 1
+              ? '看明细'
+              : row.status === 'draft' && canEdit
+                ? '编辑'
+                : '查看'}
           </Button>
           {row.status === 'draft' && canEdit ? (
             <>
@@ -155,17 +196,18 @@ export default function AdjustListPage() {
             <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/adjusts/new')}>
               新建调整
             </Button>
+            <Button onClick={() => navigate('/material-convert')}>物料转换</Button>
           </Space>
         ) : null}
       </div>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        导入表头：编码、规格、封装、数量、领用。「数量」= 实盘；账面自动取当前库存（期初多为 0）。模板：docs/盘点导入模板.csv
+        一条明细直接展示；多条合并为一行，点「看明细」进入。导入表头：编码、规格、封装、数量、领用。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder="单号 / 原因"
-          style={{ width: 220 }}
+          placeholder="编码 / 型号 / 规格 / 备注"
+          style={{ width: 260 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
           onPressEnter={() => loadData({ page: 1, filters })}
@@ -175,7 +217,11 @@ export default function AdjustListPage() {
           placeholder="状态"
           style={{ width: 120 }}
           value={filters.status}
-          onChange={(v) => setFilters((f) => ({ ...f, status: v }))}
+          onChange={(v) => {
+            const next = { ...filters, status: v };
+            setFilters(next);
+            loadData({ page: 1, filters: next });
+          }}
           options={[
             { value: 'draft', label: '草稿' },
             { value: 'confirmed', label: '已确认' },
@@ -190,6 +236,7 @@ export default function AdjustListPage() {
         loading={loading}
         columns={columns}
         dataSource={list}
+        tableLayout="fixed"
         pagination={{
           current: page,
           pageSize,

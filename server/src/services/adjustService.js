@@ -96,8 +96,25 @@ export function listAdjusts(query = {}) {
   }
   const q = String(query.q || '').trim();
   if (q) {
-    where.push(`(o.order_no LIKE ? OR IFNULL(o.reason,'') LIKE ?)`);
-    params.push(`%${q}%`, `%${q}%`);
+    where.push(
+      `(
+        IFNULL(o.reason,'') LIKE ?
+        OR EXISTS (
+          SELECT 1 FROM adjust_items ai2
+          JOIN materials m2 ON m2.id = ai2.material_id
+          WHERE ai2.adjust_order_id = o.id
+            AND (
+              m2.material_code LIKE ?
+              OR m2.material_name LIKE ?
+              OR IFNULL(m2.spec,'') LIKE ?
+              OR IFNULL(m2.package,'') LIKE ?
+              OR IFNULL(ai2.remark,'') LIKE ?
+            )
+        )
+      )`
+    );
+    const like = `%${q}%`;
+    params.push(like, like, like, like, like, like);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -107,10 +124,19 @@ export function listAdjusts(query = {}) {
     .get(...params).cnt;
   const rows = db
     .prepare(
-      `SELECT o.*, u.display_name AS operator_name,
-              (SELECT COUNT(*) FROM adjust_items ai WHERE ai.adjust_order_id = o.id) AS item_count
+      `SELECT o.id AS order_id, o.order_no, o.status, o.adjust_type, o.reason, o.created_at,
+              cnt.item_count,
+              ai.id AS item_id, ai.book_quantity, ai.actual_quantity, ai.remark,
+              m.material_code, m.material_name, m.spec, m.package
        FROM adjust_orders o
-       LEFT JOIN users u ON u.id = o.operator_id
+       LEFT JOIN (
+         SELECT adjust_order_id, COUNT(*) AS item_count
+         FROM adjust_items
+         GROUP BY adjust_order_id
+       ) cnt ON cnt.adjust_order_id = o.id
+       LEFT JOIN adjust_items ai
+         ON ai.adjust_order_id = o.id AND IFNULL(cnt.item_count, 0) = 1
+       LEFT JOIN materials m ON m.id = ai.material_id
        ${whereSql}
        ORDER BY o.id DESC
        LIMIT ? OFFSET ?`
@@ -118,7 +144,31 @@ export function listAdjusts(query = {}) {
     .all(...params, pageSize, offset);
 
   return {
-    list: rows.map((r) => ({ ...mapOrder(r), itemCount: r.item_count })),
+    list: rows.map((r) => {
+      const itemCount = Number(r.item_count || 0);
+      const single = itemCount === 1;
+      return {
+        id: r.order_id,
+        itemId: single ? r.item_id : null,
+        itemCount,
+        orderNo: r.order_no,
+        status: r.status,
+        adjustType: r.adjust_type,
+        adjustTypeLabel: TYPE_LABEL[r.adjust_type] || r.adjust_type,
+        reason: r.reason,
+        materialCode: single ? r.material_code : null,
+        materialName: single ? r.material_name : null,
+        spec: single ? r.spec : null,
+        package: single ? r.package : null,
+        bookQuantity: single ? r.book_quantity : null,
+        actualQuantity: single ? r.actual_quantity : null,
+        diffQuantity: single
+          ? Number(r.actual_quantity) - Number(r.book_quantity)
+          : null,
+        remark: single ? r.remark : null,
+        createdAt: r.created_at,
+      };
+    }),
     total,
     page,
     pageSize,

@@ -4,6 +4,7 @@ import {
   Form,
   Input,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Table,
@@ -12,7 +13,7 @@ import {
   message,
 } from 'antd';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { createUser, fetchUsers, resetUserPassword, updateUser } from '../../api/users';
+import { createUser, deleteUser, fetchUsers, resetUserPassword, updateUser } from '../../api/users';
 import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
@@ -136,6 +137,16 @@ export default function UserListPage() {
     }
   }
 
+  async function handleDelete(record) {
+    try {
+      await deleteUser(record.id);
+      message.success(`已删除用户：${record.displayName || record.username}`);
+      loadData({ page: list.length <= 1 && page > 1 ? page - 1 : page });
+    } catch (err) {
+      message.error(err.message || '删除失败');
+    }
+  }
+
   if (!isAdmin) {
     return (
       <div>
@@ -167,7 +178,7 @@ export default function UserListPage() {
     { title: '创建时间', dataIndex: 'createdAt', width: 160 },
     {
       title: '操作',
-      width: 180,
+      width: 220,
       render: (_, row) => (
         <Space>
           <Button type="link" size="small" onClick={() => openEdit(row)}>
@@ -184,6 +195,20 @@ export default function UserListPage() {
           >
             重置密码
           </Button>
+          {row.id !== user?.id ? (
+            <Popconfirm
+              title={`确定删除用户「${row.displayName || row.username}」？`}
+              description="删除后不可恢复"
+              okText="删除"
+              okType="danger"
+              cancelText="取消"
+              onConfirm={() => handleDelete(row)}
+            >
+              <Button type="link" size="small" danger>
+                删除
+              </Button>
+            </Popconfirm>
+          ) : null}
         </Space>
       ),
     },

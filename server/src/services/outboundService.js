@@ -34,6 +34,7 @@ function mapOrder(row, items = [], allocsByItemId = {}) {
       batchLotNo: it.batch_lot_no || null,
       batchInboundDate: it.batch_inbound_date || null,
       batchRemainingQty: it.batch_remaining_qty,
+      brand: it.brand || null,
       remark: it.remark,
       currentQty: it.current_qty,
       batchAllocs: allocsByItemId[it.id] || [],
@@ -92,6 +93,7 @@ function validateItems(items) {
       quantity,
       batchId,
       lotNo: it.lotNo ? String(it.lotNo).trim() : null,
+      brand: it.brand ? String(it.brand).trim() : null,
       remark: it.remark ? String(it.remark).trim() : null,
     };
   });
@@ -115,56 +117,78 @@ export function listOutbounds(query = {}) {
   const q = String(query.q || '').trim();
   if (q) {
     where.push(
-      `(m.material_code LIKE ?
-        OR m.material_name LIKE ?
-        OR IFNULL(m.spec,'') LIKE ?
-        OR IFNULL(m.package,'') LIKE ?
-        OR IFNULL(o.department,'') LIKE ?
-        OR IFNULL(o.express_no,'') LIKE ?)`
+      `(
+        IFNULL(o.department,'') LIKE ?
+        OR IFNULL(o.express_no,'') LIKE ?
+        OR EXISTS (
+          SELECT 1 FROM outbound_items oi2
+          JOIN materials m2 ON m2.id = oi2.material_id
+          WHERE oi2.outbound_order_id = o.id
+            AND (
+              m2.material_code LIKE ?
+              OR m2.material_name LIKE ?
+              OR IFNULL(m2.spec,'') LIKE ?
+              OR IFNULL(m2.package,'') LIKE ?
+              OR IFNULL(oi2.brand,'') LIKE ?
+            )
+        )
+      )`
     );
     const like = `%${q}%`;
-    params.push(like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const db = getDb();
-  const fromSql = `
-    FROM outbound_items oi
-    JOIN outbound_orders o ON o.id = oi.outbound_order_id
-    JOIN materials m ON m.id = oi.material_id
-  `;
-  const total = db.prepare(`SELECT COUNT(*) AS cnt ${fromSql} ${whereSql}`).get(...params).cnt;
+  const total = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM outbound_orders o ${whereSql}`)
+    .get(...params).cnt;
   const rows = db
     .prepare(
-      `SELECT oi.id AS item_id, oi.quantity, oi.remark, oi.batch_id,
-              o.id AS order_id, o.order_no, o.status, o.outbound_type, o.department, o.express_no, o.created_at,
+      `SELECT o.id AS order_id, o.order_no, o.status, o.outbound_type, o.department, o.express_no, o.created_at,
+              cnt.item_count,
+              oi.id AS item_id, oi.quantity, oi.remark, oi.batch_id, oi.brand,
               m.material_code, m.material_name, m.spec, m.package
-       ${fromSql}
+       FROM outbound_orders o
+       LEFT JOIN (
+         SELECT outbound_order_id, COUNT(*) AS item_count
+         FROM outbound_items
+         GROUP BY outbound_order_id
+       ) cnt ON cnt.outbound_order_id = o.id
+       LEFT JOIN outbound_items oi
+         ON oi.outbound_order_id = o.id AND IFNULL(cnt.item_count, 0) = 1
+       LEFT JOIN materials m ON m.id = oi.material_id
        ${whereSql}
-       ORDER BY oi.id DESC
+       ORDER BY o.id DESC
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset);
 
   return {
-    list: rows.map((r) => ({
-      id: r.order_id,
-      itemId: r.item_id,
-      orderNo: r.order_no,
-      status: r.status,
-      outboundType: r.outbound_type,
-      outboundTypeLabel: TYPE_LABEL[r.outbound_type] || r.outbound_type,
-      materialCode: r.material_code,
-      materialName: r.material_name,
-      spec: r.spec,
-      package: r.package,
-      quantity: r.quantity,
-      department: r.department,
-      expressNo: r.express_no,
-      remark: r.remark,
-      batchId: r.batch_id,
-      createdAt: r.created_at,
-    })),
+    list: rows.map((r) => {
+      const itemCount = Number(r.item_count || 0);
+      const single = itemCount === 1;
+      return {
+        id: r.order_id,
+        itemId: single ? r.item_id : null,
+        itemCount,
+        orderNo: r.order_no,
+        status: r.status,
+        outboundType: r.outbound_type,
+        outboundTypeLabel: TYPE_LABEL[r.outbound_type] || r.outbound_type,
+        materialCode: single ? r.material_code : null,
+        materialName: single ? r.material_name : null,
+        spec: single ? r.spec : null,
+        package: single ? r.package : null,
+        quantity: single ? r.quantity : null,
+        department: r.department,
+        expressNo: r.express_no,
+        brand: single ? r.brand : null,
+        remark: single ? r.remark : null,
+        batchId: single ? r.batch_id : null,
+        createdAt: r.created_at,
+      };
+    }),
     total,
     page,
     pageSize,
@@ -205,8 +229,8 @@ export function createOutbound(body, operatorId) {
     const result = db
       .prepare(
         `INSERT INTO outbound_orders (
-          order_no, outbound_type, department, express_no, warehouse_remark, status, operator_id
-        ) VALUES (?, ?, ?, ?, ?, 'draft', ?)`
+          order_no, outbound_type, department, express_no, brand, warehouse_remark, status, operator_id
+        ) VALUES (?, ?, ?, ?, NULL, ?, 'draft', ?)`
       )
       .run(
         orderNo,
@@ -218,11 +242,11 @@ export function createOutbound(body, operatorId) {
       );
     const orderId = Number(result.lastInsertRowid);
     const insertItem = db.prepare(
-      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, remark)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, brand, remark)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(orderId, it.materialId, it.quantity, it.lotNo, it.batchId, it.remark);
+      insertItem.run(orderId, it.materialId, it.quantity, it.lotNo, it.batchId, it.brand, it.remark);
     }
     db.exec('COMMIT');
     return getOutbound(orderId);
@@ -262,11 +286,11 @@ export function updateOutbound(id, body) {
     );
     db.prepare('DELETE FROM outbound_items WHERE outbound_order_id = ?').run(Number(id));
     const insertItem = db.prepare(
-      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, remark)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, brand, remark)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(Number(id), it.materialId, it.quantity, it.lotNo, it.batchId, it.remark);
+      insertItem.run(Number(id), it.materialId, it.quantity, it.lotNo, it.batchId, it.brand, it.remark);
     }
     db.exec('COMMIT');
     return getOutbound(id);
@@ -430,6 +454,7 @@ export function importOutbound(body, operatorId) {
     resolved.push({
       materialId: mat.id,
       quantity,
+      brand: row.brand ? String(row.brand).trim() : null,
       remark: remarkParts.length ? remarkParts.join('；') : null,
     });
   });

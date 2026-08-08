@@ -1,0 +1,7 @@
+{
+  "envId": "warehouse-d1gjh1g0b573691eb",
+  "version": "2.0",
+  "cloudrun": {
+    "name": "inventory"
+  }
+}

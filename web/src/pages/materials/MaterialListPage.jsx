@@ -4,6 +4,7 @@ import {
   Form,
   Input,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Table,
@@ -20,6 +21,7 @@ import {
 import * as XLSX from 'xlsx';
 import {
   createMaterial,
+  deleteMaterial,
   fetchMaterials,
   importMaterials,
   updateMaterial,
@@ -29,7 +31,7 @@ import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
 
-/** 兼容对照表 / 标准模板表头 */
+/** 兼容对照表 / 标准模板表头（去掉空格再匹配） */
 function pick(row, keys) {
   for (const key of keys) {
     if (row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
@@ -39,19 +41,34 @@ function pick(row, keys) {
   return '';
 }
 
-function mapImportRow(row) {
-  const category =
-    pick(row, ['大类代码', '分类代码', 'category']) || pick(row, ['大类', '分类']);
+/** Excel 表头常带空格/换行，统一去掉空白再取字段 */
+function normalizeImportRowKeys(row) {
+  const out = {};
+  for (const [k, v] of Object.entries(row || {})) {
+    const key = String(k).replace(/\s+/g, '').trim();
+    if (!key) continue;
+    out[key] = v;
+  }
+  return out;
+}
 
+function mapImportRow(row) {
+  const r = normalizeImportRowKeys(row);
+  const category =
+    pick(r, ['大类代码', '分类代码', 'category']) || pick(r, ['大类', '分类']);
+
+  // 界面：型号=spec，封装=package
+  // 对照表常用「规格型号」；有的表用「型号」
+  // 旧表习惯：「规格」=封装（见 convert_material_codes.py）
   return {
-    materialCode: pick(row, ['新料号', '编码', '料号', 'materialCode']),
-    materialName: pick(row, ['物料名称', '名称', 'materialName']),
-    spec: pick(row, ['规格型号', '规格', 'spec']),
-    package: pick(row, ['封装', 'package']),
+    materialCode: pick(r, ['新料号', '编码', '料号', 'materialCode']),
+    materialName: pick(r, ['物料名称', '名称', 'materialName']),
+    spec: pick(r, ['规格型号', '型号', 'spec', 'model']),
+    package: pick(r, ['封装', '规格', 'package']),
     category,
-    subcategory: pick(row, ['子类', '子分类', 'subcategory']) || undefined,
-    brand: pick(row, ['品牌', 'brand']) || undefined,
-    remark: pick(row, ['备注', 'remark']) || undefined,
+    subcategory: pick(r, ['子类', '子分类', 'subcategory']) || undefined,
+    brand: pick(r, ['品牌', '厂家', 'brand']) || undefined,
+    remark: pick(r, ['备注', 'remark']) || undefined,
   };
 }
 
@@ -82,7 +99,15 @@ export default function MaterialListPage() {
   );
 
   const categoryLabelToCode = useMemo(() => {
-    const map = {};
+    const map = {
+      无源元器件: 'passive',
+      半导体器件: 'semiconductor',
+      连接器: 'connector',
+      '开关、保险丝': 'switch_fuse',
+      开关保险丝: 'switch_fuse',
+      PCB: 'pcb',
+      PCBA: 'pcba',
+    };
     categories.forEach((c) => {
       map[c.label] = c.code;
       map[c.code] = c.code;
@@ -171,6 +196,17 @@ export default function MaterialListPage() {
     }
   }
 
+  async function handleDelete(record) {
+    try {
+      await deleteMaterial(record.id);
+      message.success(`已删除 ${record.materialCode}`);
+      setModalOpen(false);
+      loadData({ page });
+    } catch (err) {
+      message.error(err.message || '删除失败');
+    }
+  }
+
   async function handleImportFile(file) {
     setImporting(true);
     try {
@@ -205,7 +241,7 @@ export default function MaterialListPage() {
           ? `，失败 ${result.failed.length} 条（如 ${result.failed[0].materialCode}: ${result.failed[0].message}）`
           : '';
       message.success(
-        `导入完成：新增 ${result.created}，跳过已存在 ${result.skipped}${failHint}`
+        `导入完成：新增 ${result.created}，补全 ${result.updated || 0}，跳过 ${result.skipped}${failHint}`
       );
       loadData({ page: 1 });
     } catch (err) {
@@ -217,11 +253,11 @@ export default function MaterialListPage() {
   }
 
   const columns = [
-    { title: '编码', dataIndex: 'materialCode', width: 110 },
-    { title: '名称', dataIndex: 'materialName', width: 120 },
-    { title: '规格型号', dataIndex: 'spec', ellipsis: true },
-    { title: '封装', dataIndex: 'package', width: 120, ellipsis: true },
-    { title: '分类', dataIndex: 'categoryLabel', width: 120 },
+    { title: '编码', dataIndex: 'materialCode', width: 100 },
+    { title: '名称', dataIndex: 'materialName', width: 120, ellipsis: true },
+    { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
+    { title: '封装', dataIndex: 'package', width: 100, ellipsis: true },
+    { title: '分类', dataIndex: 'categoryLabel', width: 110 },
     {
       title: '子分类',
       dataIndex: 'subcategory',
@@ -238,19 +274,33 @@ export default function MaterialListPage() {
     {
       title: '备注',
       dataIndex: 'remark',
+      width: 140,
       ellipsis: true,
       render: (v) => v || '-',
     },
     {
       title: '操作',
       key: 'action',
-      width: 80,
+      width: 140,
       fixed: 'right',
       render: (_, record) =>
         canEdit ? (
-          <Button type="link" size="small" onClick={() => openEdit(record)}>
-            编辑
-          </Button>
+          <Space size={0}>
+            <Button type="link" size="small" onClick={() => openEdit(record)}>
+              编辑
+            </Button>
+            <Popconfirm
+              title={`确定删除编码 ${record.materialCode}？`}
+              description="有库存或业务单据时无法删除"
+              okText="删除"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => handleDelete(record)}
+            >
+              <Button type="link" size="small" danger>
+                删除
+              </Button>
+            </Popconfirm>
+          </Space>
         ) : (
           '-'
         ),
@@ -299,10 +349,14 @@ export default function MaterialListPage() {
         <Select
           allowClear
           placeholder="分类"
-          style={{ width: 180 }}
+          style={{ width: 160 }}
           options={categoryOptions}
           value={filters.category}
-          onChange={(v) => setFilters((f) => ({ ...f, category: v }))}
+          onChange={(v) => {
+            const next = { ...filters, category: v };
+            setFilters(next);
+            loadData({ page: 1, filters: next });
+          }}
         />
         <Button
           type="primary"
@@ -314,7 +368,8 @@ export default function MaterialListPage() {
       </Space>
       <div style={{ marginBottom: 12 }}>
         <Text type="secondary">
-          导入支持《物料编码对照表-新6位.xlsx》或含「编码/名称/规格型号/封装/分类…」的表格；已存在编码会自动跳过。
+          导入支持《物料编码对照表》等：编码/新料号、名称、规格型号或型号、封装（或旧表「规格」）、分类。
+          已存在编码会跳过新建；若原型号/封装为空，再导入时可自动补全。
         </Text>
       </div>
 
@@ -324,6 +379,10 @@ export default function MaterialListPage() {
         columns={columns}
         dataSource={list}
         scroll={{ x: 1100 }}
+        tableLayout="fixed"
+        locale={{
+          emptyText: filters.category ? '该分类暂无物料' : '暂无数据',
+        }}
         pagination={{
           current: page,
           pageSize,
@@ -338,10 +397,29 @@ export default function MaterialListPage() {
         title={editing ? '编辑物料' : '新建物料'}
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
-        onOk={handleSubmit}
         confirmLoading={submitting}
         destroyOnHidden
         width={720}
+        footer={[
+          editing && canEdit ? (
+            <Popconfirm
+              key="delete"
+              title={`确定删除编码 ${editing.materialCode}？`}
+              description="有库存或业务单据时无法删除"
+              okText="删除"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => handleDelete(editing)}
+            >
+              <Button danger>删除</Button>
+            </Popconfirm>
+          ) : null,
+          <Button key="cancel" onClick={() => setModalOpen(false)}>
+            取消
+          </Button>,
+          <Button key="ok" type="primary" loading={submitting} onClick={handleSubmit}>
+            确定
+          </Button>,
+        ].filter(Boolean)}
       >
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Space size="middle" style={{ display: 'flex' }} align="start">

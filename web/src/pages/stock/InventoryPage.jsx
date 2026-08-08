@@ -163,9 +163,7 @@ export default function InventoryPage() {
       }
       const result = await importAdjust({ items });
       const failHint = result.failed?.length ? `，跳过 ${result.failed.length} 条` : '';
-      message.success(
-        `盘点成功 ${result.imported} 行，单号 ${result.order?.orderNo || ''}${failHint}`
-      );
+      message.success(`盘点成功 ${result.imported} 行${failHint}`);
       loadData({ page: 1 });
     } catch (err) {
       message.error(err.message || '盘点导入失败');
@@ -176,27 +174,27 @@ export default function InventoryPage() {
   }
 
   const columns = [
-    { title: '编码', dataIndex: 'materialCode', width: 110 },
-    { title: '名称', dataIndex: 'materialName', width: 120 },
-    { title: '规格型号', dataIndex: 'spec', ellipsis: true },
-    { title: '封装', dataIndex: 'package', width: 110, ellipsis: true },
+    { title: '编码', dataIndex: 'materialCode', width: 100 },
+    { title: '名称', dataIndex: 'materialName', width: 120, ellipsis: true },
+    { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
+    { title: '封装', dataIndex: 'package', width: 100, ellipsis: true },
     { title: '分类', dataIndex: 'categoryLabel', width: 110 },
     {
       title: '当前库存',
       dataIndex: 'quantity',
-      width: 100,
+      width: 90,
       render: (v) => <strong>{v}</strong>,
     },
     {
       title: '批次数',
       dataIndex: 'openBatchCount',
-      width: 80,
+      width: 70,
       render: (v) => v ?? '-',
     },
     {
       title: '操作',
       key: 'action',
-      width: canEdit ? 220 : 120,
+      width: canEdit ? 200 : 110,
       render: (_, row) => (
         <Space size={0} wrap>
           <Button type="link" size="small" onClick={() => openBatches(row)}>
@@ -236,19 +234,40 @@ export default function InventoryPage() {
 
   const batchColumns = [
     { title: '批次号', dataIndex: 'lotNo', width: 140 },
-    { title: '入库日期', dataIndex: 'inboundDate', width: 120 },
-    { title: '入库数量', dataIndex: 'inboundQty', width: 100 },
-    { title: '剩余数量', dataIndex: 'remainingQty', width: 100, render: (v) => <strong>{v}</strong> },
+    { title: '入库日期', dataIndex: 'inboundDate', width: 110 },
+    { title: '入库数量', dataIndex: 'inboundQty', width: 90 },
+    { title: '剩余数量', dataIndex: 'remainingQty', width: 90, render: (v) => <strong>{v}</strong> },
+    {
+      title: '备注',
+      dataIndex: 'inboundRemark',
+      width: 160,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
+      title: '供应商',
+      dataIndex: 'inboundSupplier',
+      width: 120,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
+      title: '品牌',
+      dataIndex: 'inboundBrand',
+      width: 100,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
     {
       title: '来源',
       dataIndex: 'sourceType',
-      width: 80,
+      width: 70,
       render: (v) => SOURCE_LABEL[v] || v,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 80,
+      width: 70,
       render: (v) => (v === 'closed' ? '已清空' : '在库'),
     },
   ];
@@ -277,7 +296,11 @@ export default function InventoryPage() {
           style={{ width: 160 }}
           options={categories.map((c) => ({ value: c.code, label: c.label }))}
           value={filters.category}
-          onChange={(v) => setFilters((f) => ({ ...f, category: v }))}
+          onChange={(v) => {
+            const next = { ...filters, category: v };
+            setFilters(next);
+            loadData({ page: 1, filters: next });
+          }}
         />
         <Button type="primary" icon={<SearchOutlined />} onClick={() => loadData({ page: 1, filters })}>
           查询
@@ -322,7 +345,13 @@ export default function InventoryPage() {
         loading={loading}
         columns={columns}
         dataSource={list}
-        locale={{ emptyText: '暂无库存，请先「导入盘点」做期初，或「导入入库」' }}
+        scroll={{ x: 900 }}
+        tableLayout="fixed"
+        locale={{
+          emptyText: filters.category
+            ? '该分类暂无库存'
+            : '暂无库存，请先「导入盘点」做期初，或「导入入库」',
+        }}
         pagination={{
           current: page,
           pageSize,
@@ -339,7 +368,7 @@ export default function InventoryPage() {
             ? `批次明细：${batchDrawer.material.materialCode} ${batchDrawer.material.materialName}`
             : '批次明细'
         }
-        width={720}
+        width={900}
         open={batchDrawer.open}
         onClose={() => setBatchDrawer((prev) => ({ ...prev, open: false }))}
         extra={

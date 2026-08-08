@@ -13,8 +13,12 @@ export function createApp() {
   const app = express();
 
   app.use(cors());
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '20mb' }));
   app.use(morgan('dev'));
+
+  const uploadsDir = path.resolve(__dirname, '../uploads');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  app.use('/uploads', express.static(uploadsDir));
 
   app.use('/api', apiRouter);
 

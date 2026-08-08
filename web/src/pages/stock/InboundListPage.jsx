@@ -28,6 +28,10 @@ const STATUS = {
   confirmed: { color: 'green', text: '已确认' },
 };
 
+function multiHint(row) {
+  return row.itemCount > 1 ? `共 ${row.itemCount} 条明细` : null;
+}
+
 export default function InboundListPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -84,12 +88,53 @@ export default function InboundListPage() {
   }
 
   const columns = [
-    { title: '编码', dataIndex: 'materialCode', width: 110 },
-    { title: '型号', dataIndex: 'spec', ellipsis: true, render: (v) => v || '-' },
-    { title: '规格', dataIndex: 'package', width: 120, ellipsis: true, render: (v) => v || '-' },
-    { title: '供应商', dataIndex: 'supplierName', width: 140, ellipsis: true, render: (v) => v || '-' },
-    { title: '品牌', dataIndex: 'brand', width: 110, ellipsis: true, render: (v) => v || '-' },
-    { title: '快递单号', dataIndex: 'expressNo', width: 150, ellipsis: true, render: (v) => v || '-' },
+    {
+      title: '编码',
+      dataIndex: 'materialCode',
+      width: 120,
+      render: (v, row) => multiHint(row) || v || '-',
+    },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 140,
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '规格',
+      dataIndex: 'package',
+      width: 110,
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '供应商',
+      dataIndex: 'supplierName',
+      width: 140,
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '品牌',
+      dataIndex: 'brand',
+      width: 110,
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '快递单号',
+      dataIndex: 'expressNo',
+      width: 150,
+      ellipsis: true,
+      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+    },
+    {
+      title: '日期',
+      dataIndex: 'createdAt',
+      width: 110,
+      render: (v) => (v ? String(v).slice(0, 10) : '-'),
+    },
     {
       title: '状态',
       dataIndex: 'status',
@@ -98,11 +143,15 @@ export default function InboundListPage() {
     },
     {
       title: '操作',
-      width: 180,
+      width: 200,
       render: (_, row) => (
         <Space>
           <Button type="link" size="small" onClick={() => navigate(`/inbounds/${row.id}`)}>
-            {row.status === 'draft' && canEdit ? '编辑' : '查看'}
+            {row.itemCount > 1
+              ? '看明细'
+              : row.status === 'draft' && canEdit
+                ? '编辑'
+                : '查看'}
           </Button>
           {row.status === 'draft' && canEdit ? (
             <>
@@ -165,7 +214,7 @@ export default function InboundListPage() {
         ) : null}
       </div>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        按明细显示：编码、型号、规格、供应商、品牌、快递单号。
+        一条明细直接展示；多条合并为一行，点「看明细」进入。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
@@ -181,7 +230,11 @@ export default function InboundListPage() {
           placeholder="状态"
           style={{ width: 120 }}
           value={filters.status}
-          onChange={(v) => setFilters((f) => ({ ...f, status: v }))}
+          onChange={(v) => {
+            const next = { ...filters, status: v };
+            setFilters(next);
+            loadData({ page: 1, filters: next });
+          }}
           options={[
             { value: 'draft', label: '草稿' },
             { value: 'confirmed', label: '已确认' },
@@ -192,11 +245,12 @@ export default function InboundListPage() {
         </Button>
       </Space>
       <Table
-        rowKey="itemId"
+        rowKey="id"
         loading={loading}
         columns={columns}
         dataSource={list}
         scroll={{ x: 1100 }}
+        tableLayout="fixed"
         pagination={{
           current: page,
           pageSize,

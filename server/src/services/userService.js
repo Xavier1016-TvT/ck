@@ -151,3 +151,60 @@ export function resetPassword(id, body) {
 
   return true;
 }
+
+export function deleteUser(id, operatorId) {
+  const userId = Number(id);
+  const db = getDb();
+  const current = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  if (!current) throw new AppError('用户不存在', 404);
+
+  if (userId === Number(operatorId)) {
+    throw new AppError('不能删除当前登录账号', 400);
+  }
+
+  if (current.role === 'admin') {
+    const otherAdmins = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 1 AND id != ?`)
+      .get(userId).cnt;
+    if (!otherAdmins) {
+      throw new AppError('至少保留一名可用的管理员', 400);
+    }
+  }
+
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE inbound_orders SET operator_id = NULL WHERE operator_id = ?').run(userId);
+    db.prepare('UPDATE outbound_orders SET operator_id = NULL WHERE operator_id = ?').run(userId);
+    db.prepare('UPDATE adjust_orders SET operator_id = NULL WHERE operator_id = ?').run(userId);
+    db.prepare('UPDATE stock_transactions SET operator_id = NULL WHERE operator_id = ?').run(userId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return true;
+}
+
+/** 删除全部非管理员用户（保留系统管理员） */
+export function deleteNonAdminUsers(operatorId) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, username, display_name, role FROM users WHERE role != 'admin' ORDER BY id ASC`
+    )
+    .all();
+
+  const deleted = [];
+  for (const row of rows) {
+    deleteUser(row.id, operatorId);
+    deleted.push({
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      role: row.role,
+    });
+  }
+  return { deleted, count: deleted.length };
+}

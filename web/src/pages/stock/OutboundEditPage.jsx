@@ -31,18 +31,19 @@ function batchSelectLabel(b) {
   if (b.inboundSupplier) parts.push(b.inboundSupplier);
   if (b.inboundBrand) parts.push(b.inboundBrand);
   if (b.inboundExpressNo) parts.push(`快递:${b.inboundExpressNo}`);
-  if (!parts.length) {
-    if (b.sourceType === 'opening') parts.push('期初库存');
-    else if (b.sourceType === 'adjust') parts.push('盘点入库');
-    else parts.push('无入库备注');
-  }
-  return parts.join(' / ');
+  if (parts.length) return parts.join(' / ');
+  // 没有录入备注时，只显示批次识别信息，不用「盘点/采购入」等类型冒充备注
+  return [b.lotNo, b.inboundDate].filter(Boolean).join(' · ') || `批次#${b.id}`;
 }
 
 function emptyRow(key = Date.now()) {
   return {
     key,
     materialId: undefined,
+    materialCode: '',
+    spec: '',
+    package: '',
+    brand: '',
     quantity: 1,
     batchId: undefined,
     remark: '',
@@ -135,11 +136,14 @@ export default function OutboundEditPage() {
             return {
               key: idx + 1,
               materialId: it.materialId,
+              materialCode: it.materialCode || '',
+              spec: it.spec || '',
+              package: it.package || '',
+              brand: it.brand || '',
               quantity: it.quantity,
               batchId: it.batchId || undefined,
               remark: it.remark || '',
               currentQty: stockQty,
-              label: [it.materialCode, it.spec, it.package].filter(Boolean).join(' / '),
               batchOptions: opts,
               batchAllocs: it.batchAllocs || [],
             };
@@ -151,7 +155,9 @@ export default function OutboundEditPage() {
           (it.batchAllocs || []).forEach((a) => {
             flat.push({
               key: `${it.id}-${a.id}`,
-              materialLabel: [it.materialCode, it.spec, it.package].filter(Boolean).join(' / '),
+              materialCode: it.materialCode || '',
+              spec: it.spec || '',
+              package: it.package || '',
               lotNo: a.lotNo,
               inboundDate: a.inboundDate,
               quantity: a.quantity,
@@ -174,10 +180,14 @@ export default function OutboundEditPage() {
     });
   }
 
-  async function onMaterialChange(index, mid) {
+  async function onMaterialChange(index, mid, mat) {
     const { options, currentQty } = await loadBatchOptions(mid);
     patchRow(index, {
       materialId: mid,
+      materialCode: mat?.materialCode || '',
+      spec: mat?.spec || '',
+      package: mat?.package || '',
+      brand: mat?.brand || '',
       batchId: undefined,
       batchOptions: options,
       currentQty,
@@ -196,6 +206,7 @@ export default function OutboundEditPage() {
         materialId: it.materialId,
         quantity: it.quantity,
         batchId: it.batchId || null,
+        brand: it.brand,
         remark: it.remark,
       })),
     };
@@ -219,7 +230,9 @@ export default function OutboundEditPage() {
           (it.batchAllocs || []).forEach((a) => {
             flat.push({
               key: `${it.id}-${a.id}`,
-              materialLabel: [it.materialCode, it.spec, it.package].filter(Boolean).join(' / '),
+              materialCode: it.materialCode || '',
+              spec: it.spec || '',
+              package: it.package || '',
               lotNo: a.lotNo,
               inboundDate: a.inboundDate,
               quantity: a.quantity,
@@ -238,15 +251,54 @@ export default function OutboundEditPage() {
   }
 
   const columns = [
+    ...(readonly
+      ? []
+      : [
+          {
+            title: '选择物料',
+            dataIndex: 'materialId',
+            width: 260,
+            render: (v, row, index) => (
+              <MaterialSelect
+                value={v}
+                onChange={(mid, mat) => onMaterialChange(index, mid, mat)}
+              />
+            ),
+          },
+        ]),
     {
-      title: '物料',
-      dataIndex: 'materialId',
-      width: 280,
+      title: '编码',
+      dataIndex: 'materialCode',
+      width: 120,
+      render: (v) => v || '-',
+    },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 160,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
+      title: '规格',
+      dataIndex: 'package',
+      width: 120,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
+      title: '品牌',
+      dataIndex: 'brand',
+      width: 120,
       render: (v, row, index) =>
         readonly ? (
-          row.label || v
+          v || '-'
         ) : (
-          <MaterialSelect value={v} onChange={(mid) => onMaterialChange(index, mid)} />
+          <Input
+            value={v}
+            placeholder="可选"
+            onChange={(e) => patchRow(index, { brand: e.target.value })}
+          />
         ),
     },
     {
@@ -277,7 +329,7 @@ export default function OutboundEditPage() {
       width: 280,
       render: (v, row, index) =>
         readonly ? (
-          row.batchOptions?.find((o) => o.value === v)?.label || row.remark || 'FIFO'
+          row.batchOptions?.find((o) => o.value === v)?.label || row.remark || '-'
         ) : (
           <Select
             allowClear
@@ -355,7 +407,7 @@ export default function OutboundEditPage() {
           <Input style={{ width: 160 }} />
         </Form.Item>
         <Form.Item name="expressNo" label="快递单号">
-          <Input style={{ width: 260 }} />
+          <Input style={{ width: 220 }} />
         </Form.Item>
         <Form.Item name="warehouseRemark" label="整单备注">
           <Input style={{ width: 220 }} />
@@ -372,7 +424,7 @@ export default function OutboundEditPage() {
         pagination={false}
         columns={columns}
         dataSource={items}
-        scroll={{ x: 1000 }}
+        scroll={{ x: 1500 }}
         footer={
           readonly
             ? undefined
@@ -398,7 +450,9 @@ export default function OutboundEditPage() {
             pagination={false}
             dataSource={batchAllocRows}
             columns={[
-              { title: '物料', dataIndex: 'materialLabel', ellipsis: true },
+              { title: '编码', dataIndex: 'materialCode', width: 120, render: (v) => v || '-' },
+              { title: '型号', dataIndex: 'spec', ellipsis: true, render: (v) => v || '-' },
+              { title: '规格', dataIndex: 'package', width: 120, ellipsis: true, render: (v) => v || '-' },
               { title: '批次号', dataIndex: 'lotNo', width: 140 },
               { title: '扣减数量', dataIndex: 'quantity', width: 100 },
               { title: '扣减前剩余', dataIndex: 'beforeQty', width: 110 },

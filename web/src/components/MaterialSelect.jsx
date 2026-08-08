@@ -3,7 +3,8 @@ import { Select, Spin } from 'antd';
 import { fetchMaterials } from '../api/materials';
 
 /**
- * 物料下拉（支持搜索编码/名称/规格/封装）
+ * 物料下拉（支持搜索编码/型号/规格）
+ * 界面约定：型号=spec，规格=package
  * onChange(materialId, materialObject)
  */
 export default function MaterialSelect({ value, onChange, disabled, allowClear = true }) {
@@ -18,7 +19,7 @@ export default function MaterialSelect({ value, onChange, disabled, allowClear =
       setOptions(
         (data.list || []).map((m) => ({
           value: m.id,
-          label: `${m.materialCode} | ${m.materialName}${m.spec ? ` | ${m.spec}` : ''}${m.package ? ` | ${m.package}` : ''}`,
+          label: [m.materialCode, m.spec || '-', m.package || '-'].join(' | '),
           material: m,
         }))
       );
@@ -38,7 +39,7 @@ export default function MaterialSelect({ value, onChange, disabled, allowClear =
       allowClear={allowClear}
       disabled={disabled}
       value={value}
-      placeholder="搜索编码/名称/规格/封装"
+      placeholder="搜索编码 / 型号 / 规格"
       filterOption={false}
       onSearch={handleSearch}
       onDropdownVisibleChange={(open) => {

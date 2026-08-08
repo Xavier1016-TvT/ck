@@ -1,5 +1,5 @@
 import { getDb } from '../db/index.js';
-import { getCategoryLabel } from '../constants/categories.js';
+import { getCategoryLabel, resolveCategoryCode } from '../constants/categories.js';
 import { listTxnBatchLines } from './inventoryService.js';
 
 export function listInventory(query = {}) {
@@ -21,7 +21,7 @@ export function listInventory(query = {}) {
   }
   if (query.category) {
     where.push('m.category = ?');
-    params.push(query.category);
+    params.push(resolveCategoryCode(query.category));
   }
 
   const whereSql = `WHERE ${where.join(' AND ')}`;

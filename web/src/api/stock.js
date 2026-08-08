@@ -95,3 +95,10 @@ export function importAdjust(payload) {
     body: JSON.stringify(payload),
   });
 }
+
+export function convertMaterial(payload) {
+  return request('/api/inventory/convert', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

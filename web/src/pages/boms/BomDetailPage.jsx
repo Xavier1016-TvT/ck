@@ -1,0 +1,112 @@
+import { useEffect, useState } from 'react';
+import { Button, Card, Form, Input, Space, Table, Tag, Typography, message } from 'antd';
+import { useNavigate, useParams } from 'react-router-dom';
+import { fetchBom, updateBom } from '../../api/boms';
+import { useAuth } from '../../auth/AuthContext';
+
+const { Title, Text } = Typography;
+
+export default function BomDetailPage() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
+  const [bom, setBom] = useState(null);
+  const [form] = Form.useForm();
+
+  async function load() {
+    try {
+      const data = await fetchBom(id);
+      setBom(data);
+      form.setFieldsValue({
+        bomName: data.bomName,
+        version: data.version,
+        productId: data.productId,
+        remark: data.remark,
+      });
+    } catch (e) {
+      message.error(e.message || '加载失败');
+    }
+  }
+
+  useEffect(() => {
+    load();
+  }, [id]);
+
+  if (!bom) return null;
+
+  return (
+    <div>
+      <Space style={{ marginBottom: 12 }}>
+        <Button onClick={() => navigate('/boms')}>返回列表</Button>
+        <Title level={3} style={{ margin: 0 }}>
+          {bom.bomName} / {bom.version}
+        </Title>
+        {bom.status === 'active' ? <Tag color="green">有效</Tag> : <Tag>归档</Tag>}
+      </Space>
+      <Card size="small" style={{ marginBottom: 16 }}>
+        <Text>
+          产品：{bom.productCode || '-'} {bom.productName || ''}　源文件：
+          {bom.sourceFileName || '-'}
+          {bom.sourceFilePath ? (
+            <>
+              {' '}
+              <a href={`/${bom.sourceFilePath}`} target="_blank" rel="noreferrer">
+                下载
+              </a>
+            </>
+          ) : null}
+        </Text>
+        {canEdit ? (
+          <Form
+            form={form}
+            layout="inline"
+            style={{ marginTop: 12 }}
+            onFinish={async (values) => {
+              try {
+                const updated = await updateBom(id, values);
+                setBom(updated);
+                message.success('已保存');
+              } catch (e) {
+                message.error(e.message);
+              }
+            }}
+          >
+            <Form.Item name="bomName" label="名称">
+              <Input />
+            </Form.Item>
+            <Form.Item name="version" label="版本">
+              <Input style={{ width: 100 }} />
+            </Form.Item>
+            <Form.Item name="productId" label="产品ID">
+              <Input style={{ width: 100 }} />
+            </Form.Item>
+            <Button type="primary" htmlType="submit">
+              保存头信息
+            </Button>
+          </Form>
+        ) : null}
+      </Card>
+      <Table
+        rowKey="id"
+        dataSource={bom.items || []}
+        pagination={false}
+        columns={[
+          { title: '行', dataIndex: 'lineNo', width: 60 },
+          { title: '料号', dataIndex: 'materialCode', width: 140 },
+          { title: '名称', dataIndex: 'materialName' },
+          { title: '规格', dataIndex: 'spec' },
+          { title: '用量', dataIndex: 'quantity', width: 80 },
+          { title: '位号', dataIndex: 'designator' },
+          {
+            title: '匹配',
+            dataIndex: 'matchStatus',
+            width: 90,
+            render: (v) =>
+              v === 'matched' ? <Tag color="green">已匹配</Tag> : <Tag color="gold">待建档</Tag>,
+          },
+        ]}
+      />
+    </div>
+  );
+}

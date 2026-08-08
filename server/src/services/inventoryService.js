@@ -499,7 +499,17 @@ export function listBatchesByMaterial(materialId, { includeClosed = false } = {}
   const rows = db
     .prepare(
       `SELECT b.*, m.material_code, m.material_name,
-              ii.remark AS inbound_remark,
+              COALESCE(
+                ii.remark,
+                (
+                  SELECT st.remark
+                  FROM stock_txn_batch_lines bl
+                  JOIN stock_transactions st ON st.id = bl.txn_id
+                  WHERE bl.batch_id = b.id AND st.direction = 1
+                  ORDER BY st.id ASC
+                  LIMIT 1
+                )
+              ) AS inbound_remark,
               ii.supplier_name AS inbound_supplier,
               ii.brand AS inbound_brand,
               ii.express_no AS inbound_express_no
@@ -580,4 +590,97 @@ export function listTxnBatchLines(txnIds) {
       beforeQty: r.before_qty,
       afterQty: r.after_qty,
     }));
+}
+
+/**
+ * 物料转换：把错误编码上的库存转到正确编码（FIFO 扣源物料，目标建调整批）
+ */
+export function convertMaterialStock({
+  fromMaterialId,
+  toMaterialId,
+  quantity,
+  operatorId,
+  remark,
+}) {
+  const fromId = Number(fromMaterialId);
+  const toId = Number(toMaterialId);
+  const qty = Number(quantity);
+
+  if (!fromId || !toId) throw new AppError('请选择源物料与目标物料', 400);
+  if (fromId === toId) throw new AppError('源物料与目标物料不能相同', 400);
+  if (!Number.isFinite(qty) || qty <= 0) throw new AppError('转换数量必须大于 0', 400);
+
+  const db = getDb();
+  const fromMat = db
+    .prepare('SELECT id, material_code, material_name, status FROM materials WHERE id = ?')
+    .get(fromId);
+  const toMat = db
+    .prepare('SELECT id, material_code, material_name, status FROM materials WHERE id = ?')
+    .get(toId);
+  if (!fromMat) throw new AppError('源物料不存在', 404);
+  if (!toMat) throw new AppError('目标物料不存在', 404);
+  if (fromMat.status !== 1) throw new AppError('源物料已停用', 400);
+  if (toMat.status !== 1) throw new AppError('目标物料已停用', 400);
+
+  const available = getInventoryQty(fromId);
+  if (qty > available) {
+    throw new AppError(`源物料库存不足，当前 ${available}，转换 ${qty}`, 400);
+  }
+
+  const convertNo = nextBizNo('CVT', 'CV');
+  const note =
+    remark && String(remark).trim()
+      ? String(remark).trim()
+      : `物料转换 ${fromMat.material_code} → ${toMat.material_code}`;
+
+  db.exec('BEGIN');
+  try {
+    const out = applyOutboundFifo({
+      materialId: fromId,
+      quantity: qty,
+      outboundItemId: null,
+      refType: 'material_convert',
+      refId: null,
+      refNo: convertNo,
+      operatorId,
+      remark: `${note}（转出）`,
+      txnType: 'adjust',
+    });
+
+    const inn = applyInboundToBatch({
+      materialId: toId,
+      quantity: qty,
+      lotNo: null,
+      inboundItemId: null,
+      sourceType: 'adjust',
+      txnType: 'adjust',
+      refType: 'material_convert',
+      refId: null,
+      refNo: convertNo,
+      operatorId,
+      remark: `${note}（转入）`,
+    });
+
+    db.exec('COMMIT');
+    return {
+      convertNo,
+      quantity: qty,
+      from: {
+        materialId: fromId,
+        materialCode: fromMat.material_code,
+        materialName: fromMat.material_name,
+        afterQty: out.afterQty,
+      },
+      to: {
+        materialId: toId,
+        materialCode: toMat.material_code,
+        materialName: toMat.material_name,
+        afterQty: inn.afterQty,
+        batchId: inn.batchId,
+      },
+    };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }

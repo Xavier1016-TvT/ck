@@ -65,28 +65,16 @@ export default function StockTxnPage() {
     {
       title: '型号',
       dataIndex: 'spec',
-      width: 280,
-      render: (v) =>
-        v ? (
-          <div title={v} style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.4 }}>
-            {v}
-          </div>
-        ) : (
-          '-'
-        ),
+      width: 140,
+      ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: '规格',
       dataIndex: 'package',
-      width: 140,
-      render: (v) =>
-        v ? (
-          <div title={v} style={{ whiteSpace: 'normal', wordBreak: 'break-word', lineHeight: 1.4 }}>
-            {v}
-          </div>
-        ) : (
-          '-'
-        ),
+      width: 110,
+      ellipsis: true,
+      render: (v) => v || '-',
     },
     {
       title: '类型',
@@ -157,7 +145,11 @@ export default function StockTxnPage() {
           placeholder="类型"
           style={{ width: 120 }}
           value={filters.txnType}
-          onChange={(v) => setFilters((f) => ({ ...f, txnType: v }))}
+          onChange={(v) => {
+            const next = { ...filters, txnType: v };
+            setFilters(next);
+            loadData({ page: 1, filters: next });
+          }}
           options={[
             { value: 'inbound', label: '入库' },
             { value: 'outbound', label: '出库' },
@@ -166,7 +158,11 @@ export default function StockTxnPage() {
         />
         <RangePicker
           value={filters.range}
-          onChange={(v) => setFilters((f) => ({ ...f, range: v }))}
+          onChange={(v) => {
+            const next = { ...filters, range: v };
+            setFilters(next);
+            loadData({ page: 1, filters: next });
+          }}
         />
         <Button type="primary" icon={<SearchOutlined />} onClick={() => loadData({ page: 1, filters })}>
           查询
