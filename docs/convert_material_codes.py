@@ -30,7 +30,7 @@ IC_OLD_PREFIXES = frozenset({"U", "OC"})
 # 电阻R、电容C、晶振Y 的中间两位是封装/子类编号，不加 -X/-D/-T
 REEL_PACK_PREFIXES = frozenset({
     "L", "D", "ZD", "Q", "U", "OC", "LED",
-    "J", "CN", "FB", "FL", "F", "SW", "RT", "PRES", "S", "ANT", "BZ", "CB", "M",
+    "J", "CN", "FB", "FL", "F", "SW", "PRES", "S", "ANT", "BZ", "CB", "M",
 })
 
 # 旧前缀 -> (新前缀, 大类code, 大类名, 子类名, 默认物料名, 备注说明)
