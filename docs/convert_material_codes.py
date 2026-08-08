@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""将原物料表旧位号编码转换为 6 位新编码对照表（覆盖输出）。"""
+"""将原物料表旧位号编码转换为带包装标记的新编码对照表（覆盖输出）。
+
+新料号格式：前2位大类子类 + 包装标记 + 4位流水，例如 PL-X0001、SI-T0042。
+包装标记来自旧料号第3-4位（01/02/03）：
+  一般物料：01→-X小盘，02→-D大盘，03→-D大盘
+  芯片(U/OC)：01→-T托盘，02→-X小盘，03→-D大盘
+"""
 
 from __future__ import annotations
 
@@ -12,9 +18,20 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-SRC = Path(r"E:\仓库系统\docs\原物料表.xlsx")
-OUT_XLSX = Path(r"E:\仓库系统\docs\物料编码对照表-新6位.xlsx")
-OUT_CSV = Path(r"E:\仓库系统\docs\物料编码对照表-新6位.csv")
+DOCS = Path(__file__).resolve().parent
+SRC = DOCS / "原物料表.xlsx"
+OUT_XLSX = DOCS / "物料编码对照表-新6位.xlsx"
+OUT_CSV = DOCS / "物料编码对照表-新6位.csv"
+
+# 芯片类旧前缀：01托盘 02小盘 03大盘
+IC_OLD_PREFIXES = frozenset({"U", "OC"})
+
+# 旧号第3-4位表示小盘/大盘/托盘（非封装尺寸分类）的前缀
+# 电阻R、电容C、晶振Y 的中间两位是封装/子类编号，不加 -X/-D/-T
+REEL_PACK_PREFIXES = frozenset({
+    "L", "D", "ZD", "Q", "U", "OC", "LED",
+    "J", "CN", "FB", "FL", "F", "SW", "RT", "PRES", "S", "ANT", "BZ", "CB", "M",
+})
 
 # 旧前缀 -> (新前缀, 大类code, 大类名, 子类名, 默认物料名, 备注说明)
 PREFIX_MAP = {
@@ -76,6 +93,38 @@ def old_prefix(code: str) -> str:
             return p
     m = re.match(r"^[A-Z]+", code)
     return m.group(0) if m else "?"
+
+
+def parse_packaging(old_code: str, old_pref: str) -> tuple[str, str, str]:
+    """从旧料号解析包装：返回 (标记如-X, 包装名, 旧号中的01/02/03)。"""
+    if old_pref not in REEL_PACK_PREFIXES:
+        return ("", "（非盘装编码）", "")
+
+    rest = old_code.strip().upper()[len(old_pref) :]
+    m = re.match(r"^(\d{2})", rest)
+    if not m:
+        return ("", "未识别", "")
+
+    pack_digits = m.group(1)
+    if old_pref in IC_OLD_PREFIXES:
+        mapping = {
+            "01": ("-T", "托盘"),
+            "02": ("-X", "小盘"),
+            "03": ("-D", "大盘"),
+        }
+    else:
+        mapping = {
+            "01": ("-X", "小盘"),
+            "02": ("-D", "大盘"),
+            "03": ("-D", "大盘"),
+        }
+
+    suffix, label = mapping.get(pack_digits, ("", f"包装{pack_digits}"))
+    return (suffix, label, pack_digits)
+
+
+def format_new_code(new_prefix: str, pack_suffix: str, serial: int) -> str:
+    return f"{new_prefix}{pack_suffix}{serial:04d}"
 
 
 def parse_resistance_ohm(text: str) -> float | None:
@@ -223,10 +272,11 @@ def value_sort_key(new_prefix: str, spec_model: str, pkg: str, old_pref: str):
 
 
 def allocate_resistor_codes(items: list[dict]) -> None:
-    """先按封装排序，同封装内按阻值；号段仍按阻值落入预留区间。"""
+    """先按封装排序，同封装内按阻值；号段仍按阻值落入预留区间（同一包装组内独立编号）。"""
     items.sort(key=lambda x: value_sort_key("PR", x["规格型号"], x["封装"], x["旧前缀"]))
     used: set[int] = set()
     overflow = 800
+    pack_suffix = items[0]["包装标记"] if items else ""
 
     for it in items:
         ohm = parse_resistance_ohm(it["规格型号"])
@@ -245,20 +295,23 @@ def allocate_resistor_codes(items: list[dict]) -> None:
             assigned = overflow
             overflow += 1
         used.add(assigned)
-        it["新料号"] = f"PR{assigned:04d}"
+        it["新料号"] = format_new_code("PR", pack_suffix, assigned)
+        pack_note = f"{it['包装类型']}[{it['旧包装码']}]；" if it["旧包装码"] else ""
         if ohm is None:
-            it["排序依据"] = f"封装优先；阻值未解析→备用{assigned}"
+            it["排序依据"] = f"{pack_note}封装优先；阻值未解析→备用{assigned}"
         else:
-            it["排序依据"] = f"封装优先；阻值≈{ohm}Ω"
+            it["排序依据"] = f"{pack_note}封装优先；阻值≈{ohm}Ω"
 
 
 def allocate_sequential(items: list[dict], new_prefix: str) -> None:
     items.sort(key=lambda x: value_sort_key(new_prefix, x["规格型号"], x["封装"], x["旧前缀"]))
+    pack_suffix = items[0]["包装标记"] if items else ""
     for i, it in enumerate(items, start=1):
         if i > 9999:
-            raise RuntimeError(f"{new_prefix} 超过 9999")
-        it["新料号"] = f"{new_prefix}{i:04d}"
+            raise RuntimeError(f"{new_prefix}{pack_suffix} 超过 9999")
+        it["新料号"] = format_new_code(new_prefix, pack_suffix, i)
         pkg = it["封装"] or "（空）"
+        pack_note = f"{it['包装类型']}[{it['旧包装码']}]；" if it["旧包装码"] else ""
         if new_prefix == "PC":
             v = parse_cap_pf(it["规格型号"])
             extra = f"；容值≈{v}pF" if v is not None else ""
@@ -270,7 +323,7 @@ def allocate_sequential(items: list[dict], new_prefix: str) -> None:
             extra = f"；频率≈{v}MHz" if v is not None else ""
         else:
             extra = f"；旧前缀{it['旧前缀']}"
-        it["排序依据"] = f"封装[{pkg}]优先{extra}"
+        it["排序依据"] = f"{pack_note}封装[{pkg}]优先{extra}"
 
 
 def needs_review(remark: str, sub: str) -> str:
@@ -301,6 +354,7 @@ def main():
             unknown.append((old, origin_name, origin_spec))
             continue
         new_pref, cat, cat_label, sub, mat_name, remark = PREFIX_MAP[pref]
+        pack_suffix, pack_label, pack_digits = parse_packaging(old, pref)
         spec_model = origin_name.replace("\n", " ")
         package = normalize_package(origin_spec)
         items.append(
@@ -308,6 +362,9 @@ def main():
                 "Excel行号": idx,
                 "旧料号": old,
                 "旧前缀": pref,
+                "旧包装码": pack_digits,
+                "包装标记": pack_suffix,
+                "包装类型": pack_label,
                 "规格型号": spec_model,
                 "封装": package,
                 "新前缀": new_pref,
@@ -324,14 +381,13 @@ def main():
 
     groups = defaultdict(list)
     for it in items:
-        groups[it["新前缀"]].append(it)
+        groups[(it["新前缀"], it["包装标记"])].append(it)
 
-    if "PR" in groups:
-        allocate_resistor_codes(groups["PR"])
-    for pref, group in groups.items():
+    for (pref, _pack), group in groups.items():
         if pref == "PR":
-            continue
-        allocate_sequential(group, pref)
+            allocate_resistor_codes(group)
+        else:
+            allocate_sequential(group, pref)
 
     items.sort(key=lambda x: x["新料号"])
 
@@ -339,6 +395,8 @@ def main():
         "新料号",
         "旧料号",
         "旧前缀",
+        "旧包装码",
+        "包装类型",
         "物料名称",
         "规格型号",
         "封装",
@@ -377,6 +435,8 @@ def main():
             it["新料号"],
             it["旧料号"],
             it["旧前缀"],
+            it["旧包装码"],
+            it["包装类型"],
             it["物料名称"],
             it["规格型号"],
             it["封装"],
@@ -398,7 +458,7 @@ def main():
             cell.border = thin
             cell.alignment = Alignment(vertical="center", wrap_text=True)
 
-    widths = [10, 12, 8, 12, 36, 22, 12, 14, 14, 28, 26, 10, 8]
+    widths = [12, 12, 8, 8, 8, 12, 36, 22, 12, 14, 14, 28, 26, 10, 8]
     for i, w in enumerate(widths, 1):
         out_ws.column_dimensions[get_column_letter(i)].width = w
     out_ws.freeze_panes = "A2"
@@ -421,8 +481,10 @@ def main():
 
     rule_ws = out_wb.create_sheet("规则说明")
     for line in [
+        "新料号 = 前2位大类子类 + 包装标记 + 4位流水，如 PL-X0001、SI-T0042",
+        "包装标记来自旧料号第3-4位：一般 01→-X小盘 02→-D大盘；芯片U/OC 01→-T托盘 02→-X小盘 03→-D大盘",
         "字段：原表「名称」→规格型号；原表「规格」→封装",
-        "排序：同一新前缀内先按封装归类/大小，再按阻值/容值等",
+        "排序：同一(新前缀+包装)组内先按封装归类/大小，再按阻值/容值等",
         "蜂鸣器BZ→连接器CW；模块M→PCBA(A1)；天线ANT/铜条CB/继电器K→开关类",
         "LED→二极管SD；电阻号段：0001-0199(≤1K)/0200-0399/0400-0599/0600-0799/0800+",
         "黄色行=需人工确认（多为子类留空的边界物料）",
@@ -450,6 +512,8 @@ def main():
                     "新料号": it["新料号"],
                     "旧料号": it["旧料号"],
                     "旧前缀": it["旧前缀"],
+                    "旧包装码": it["旧包装码"],
+                    "包装类型": it["包装类型"],
                     "物料名称": it["物料名称"],
                     "规格型号": it["规格型号"],
                     "封装": it["封装"],
@@ -464,9 +528,9 @@ def main():
             )
 
     print(f"OK items={len(items)} review={sum(1 for it in items if it['需人工确认']=='是')} unknown={len(unknown)}")
-    for pref in sorted(groups.keys()):
-        g = groups[pref]
-        print(pref, len(g), g[0]["新料号"], "...", g[-1]["新料号"])
+    for key in sorted(groups.keys()):
+        g = groups[key]
+        print(f"{key[0]}{key[1]}", len(g), g[0]["新料号"], "...", g[-1]["新料号"])
 
 
 if __name__ == "__main__":
