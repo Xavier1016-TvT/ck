@@ -259,6 +259,37 @@ CREATE TABLE IF NOT EXISTS product_knowledge (
   FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS material_knowledge (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  material_id INTEGER NOT NULL UNIQUE,
+  description TEXT,
+  datasheet_path TEXT,
+  alternate_parts TEXT,
+  notes TEXT,
+  applications TEXT,
+  pack_qty TEXT,
+  image_path TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS material_aliases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  alias_key TEXT NOT NULL UNIQUE,
+  bom_name TEXT,
+  bom_spec TEXT,
+  bom_brand TEXT,
+  bom_package TEXT,
+  material_id INTEGER NOT NULL,
+  material_code TEXT NOT NULL,
+  hit_count INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_material_aliases_spec ON material_aliases(bom_spec);
+CREATE INDEX IF NOT EXISTS idx_material_aliases_material ON material_aliases(material_id);
+
 CREATE TABLE IF NOT EXISTS boms (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   bom_name TEXT NOT NULL,

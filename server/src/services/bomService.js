@@ -1,6 +1,13 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { saveBase64File } from './uploadService.js';
+import {
+  finalizeMatchedItems,
+  previewBomMatch,
+  saveAliasesForItems,
+} from './bomMatchService.js';
+
+export { previewBomMatch };
 
 function mapBom(row, items = null) {
   if (!row) return null;
@@ -145,7 +152,9 @@ export function createBom(body, userId) {
     const p = getDb().prepare('SELECT id FROM products WHERE id = ?').get(productId);
     if (!p) throw new AppError('关联产品不存在', 400);
   }
-  const items = resolveItems(body.items || []);
+  const items = body.confirmedMatch
+    ? finalizeMatchedItems(body.items || [])
+    : resolveItems(body.items || []);
   let sourceFilePath = null;
   if (body.sourceFileBase64) {
     sourceFilePath = saveBase64File(
@@ -190,6 +199,9 @@ export function createBom(body, userId) {
         it.remark,
         it.matchStatus
       );
+    }
+    if (body.confirmedMatch) {
+      saveAliasesForItems(items);
     }
     db.exec('COMMIT');
     return getBom(bomId);

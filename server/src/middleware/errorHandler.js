@@ -16,6 +16,6 @@ export function errorHandler(err, _req, res, _next) {
   res.status(statusCode).json({
     code: typeof code === 'number' ? code : statusCode,
     message,
-    data: null,
+    data: err.data ?? null,
   });
 }

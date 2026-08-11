@@ -14,6 +14,15 @@ router.get('/', (req, res, next) => {
   }
 });
 
+/** POST /api/boms/match-preview —— 导入前物料匹配预览 */
+router.post('/match-preview', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, bomService.previewBomMatch(req.body || {}));
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.get('/:id', (req, res, next) => {
   try {
     return ok(res, bomService.getBom(req.params.id));

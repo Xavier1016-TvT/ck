@@ -1,11 +1,17 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import {
+  CATEGORY_LETTER,
+  SUBCATEGORY_LETTER,
   getCategoryLabel,
   isValidCategory,
   isValidSubcategory,
+  normalizeBrandSlug,
+  normalizeSubcategory,
   resolveCategoryCode,
+  resolveTypeCode,
 } from '../constants/categories.js';
+import { saveBase64File } from './uploadService.js';
 
 function mapMaterial(row) {
   if (!row) return null;
@@ -25,7 +31,119 @@ function mapMaterial(row) {
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    bomRefCount: row.bom_ref_count != null ? Number(row.bom_ref_count) : undefined,
+    prodUseCount: row.prod_use_count != null ? Number(row.prod_use_count) : undefined,
+    usageScore: row.usage_score != null ? Number(row.usage_score) : undefined,
   };
+}
+
+function mapKnowledge(row) {
+  if (!row) {
+    return {
+      description: '',
+      datasheetPath: null,
+      alternateParts: '',
+      notes: '',
+      applications: '',
+      packQty: '',
+      imagePath: null,
+      updatedAt: null,
+    };
+  }
+  return {
+    description: row.description || '',
+    datasheetPath: row.datasheet_path || null,
+    alternateParts: row.alternate_parts || '',
+    notes: row.notes || '',
+    applications: row.applications || '',
+    packQty: row.pack_qty || '',
+    imagePath: row.image_path || null,
+    updatedAt: row.updated_at || null,
+  };
+}
+
+function loadKnowledge(materialId) {
+  return getDb()
+    .prepare('SELECT * FROM material_knowledge WHERE material_id = ?')
+    .get(Number(materialId));
+}
+
+function ensureKnowledgeRow(materialId) {
+  const db = getDb();
+  const mid = Number(materialId);
+  const exists = db
+    .prepare('SELECT id FROM material_knowledge WHERE material_id = ?')
+    .get(mid);
+  if (!exists) {
+    db.prepare(
+      `INSERT INTO material_knowledge (material_id, description, alternate_parts, notes, applications)
+       VALUES (?, '', '', '', '')`
+    ).run(mid);
+  }
+}
+
+/** BOM 引用明细 */
+export function listMaterialBomRefs(materialId) {
+  const db = getDb();
+  const mat = db.prepare('SELECT id, material_code FROM materials WHERE id = ?').get(Number(materialId));
+  if (!mat) throw new AppError('物料不存在', 404);
+  const rows = db
+    .prepare(
+      `SELECT bi.id AS bom_item_id, bi.quantity, bi.designator, bi.line_no,
+              b.id AS bom_id, b.bom_name, b.version, b.status AS bom_status,
+              p.id AS product_id, p.product_code, p.product_name
+       FROM bom_items bi
+       JOIN boms b ON b.id = bi.bom_id
+       LEFT JOIN products p ON p.id = b.product_id
+       WHERE bi.material_id = ?
+          OR UPPER(bi.material_code) = UPPER(?)
+       ORDER BY IFNULL(p.product_name, b.bom_name) ASC, b.version ASC, bi.line_no ASC`
+    )
+    .all(mat.id, mat.material_code);
+
+  return rows.map((r) => ({
+    bomItemId: r.bom_item_id,
+    bomId: r.bom_id,
+    bomName: r.bom_name,
+    version: r.version,
+    bomStatus: r.bom_status,
+    productId: r.product_id,
+    productCode: r.product_code,
+    productName: r.product_name || '(未绑定产品)',
+    quantity: r.quantity,
+    designator: r.designator || '',
+    lineNo: r.line_no,
+  }));
+}
+
+function usageStatsForMaterial(materialId, materialCode) {
+  const db = getDb();
+  const mid = Number(materialId);
+  const bomRefCount = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM bom_items
+       WHERE material_id = ? OR UPPER(material_code) = UPPER(?)`
+    )
+    .get(mid, materialCode).cnt;
+
+  const kitUse = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM kit_items ki
+       JOIN kit_orders ko ON ko.id = ki.kit_order_id
+       WHERE ki.material_id = ? AND ko.status = 'issued'`
+    )
+    .get(mid).cnt;
+
+  const snapUse = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM work_order_bom_snapshot
+       WHERE material_id = ? OR UPPER(material_code) = UPPER(?)`
+    )
+    .get(mid, materialCode).cnt;
+
+  const prodUseCount = Number(kitUse) + Number(snapUse);
+  const usageScore = Number(bomRefCount) * 10 + prodUseCount;
+  return { bomRefCount: Number(bomRefCount), prodUseCount, usageScore };
 }
 
 function normalizePayload(body, { partial = false } = {}) {
@@ -47,10 +165,14 @@ function normalizePayload(body, { partial = false } = {}) {
     data.category = resolveCategoryCode(body.category);
   }
   if (!partial || body.subcategory !== undefined) {
-    data.subcategory =
+    const rawSub =
       body.subcategory != null && body.subcategory !== ''
         ? String(body.subcategory).trim()
         : null;
+    const catForSub =
+      data.category ||
+      (body.category != null ? resolveCategoryCode(body.category) : null);
+    data.subcategory = rawSub ? normalizeSubcategory(catForSub, rawSub) || rawSub : null;
   }
   // 品牌：兼容 brand / manufacturer
   if (!partial || body.brand !== undefined || body.manufacturer !== undefined) {
@@ -74,14 +196,30 @@ function normalizePayload(body, { partial = false } = {}) {
 function validateMaterialData(data, { requireAll = true } = {}) {
   if (requireAll || data.material_code !== undefined) {
     if (!data.material_code) throw new AppError('编码不能为空', 400);
-    if (data.material_code.length > 64) throw new AppError('编码过长', 400);
+    if (data.material_code.length > 80) throw new AppError('编码过长', 400);
   }
   if (requireAll || data.material_name !== undefined) {
     if (!data.material_name) throw new AppError('名称不能为空', 400);
   }
+  // 必填：编码、名称、型号(spec)、封装、子分类（分类用于选子类，一并校验）
+  if (requireAll || data.spec !== undefined) {
+    if (requireAll && (!data.spec || !String(data.spec).trim())) {
+      throw new AppError('型号不能为空', 400);
+    }
+  }
+  if (requireAll || data.package !== undefined) {
+    if (requireAll && (!data.package || !String(data.package).trim())) {
+      throw new AppError('封装不能为空', 400);
+    }
+  }
   if (requireAll || data.category !== undefined) {
-    if (!isValidCategory(data.category)) {
+    if (!data.category || !isValidCategory(data.category)) {
       throw new AppError('分类无效', 400);
+    }
+  }
+  if (requireAll || data.subcategory !== undefined) {
+    if (requireAll && (!data.subcategory || !String(data.subcategory).trim())) {
+      throw new AppError('子分类不能为空', 400);
     }
   }
   if (data.category !== undefined || data.subcategory !== undefined) {
@@ -93,10 +231,341 @@ function validateMaterialData(data, { requireAll = true } = {}) {
   }
 }
 
+/** 比对用：去空白/常见标点，小写 */
+function normText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[（）()[\]【】\-_/\\.,，。:：;；%％*×]/gi, '');
+}
+
+/**
+ * 型号主干：去掉末尾版本后缀，便于 TPS7A7002 / TPS7A7002A / TPS7A7002B 判相似
+ * 例：tps7a7002a → tps7a7002
+ */
+function modelStem(s) {
+  let t = normText(s);
+  if (!t) return '';
+  // 去常见后缀：-A / A / B / A1 / V2 等（保留主体数字）
+  t = t.replace(/[-_]?[a-z]\d{0,2}$/i, '');
+  // 若剥完过短则退回原串
+  if (t.length < 4) return normText(s);
+  return t;
+}
+
+function briefMaterial(row) {
+  return {
+    id: row.id,
+    materialCode: row.material_code,
+    materialName: row.material_name,
+    spec: row.spec,
+    package: row.package,
+    brand: row.manufacturer ?? null,
+    remark: row.remark ?? null,
+    category: row.category,
+    subcategory: row.subcategory,
+  };
+}
+
+/** 型号/料号相似：完全相同、互相包含、或主干相同 */
+function modelSimilar(aRaw, bRaw) {
+  const a = normText(aRaw);
+  const b = normText(bRaw);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (shorter.length >= 4 && longer.includes(shorter)) return true;
+  const sa = modelStem(aRaw);
+  const sb = modelStem(bRaw);
+  if (sa && sb && sa.length >= 4 && sa === sb) return true;
+  return false;
+}
+
+function textsSimilar(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length < 2 || b.length < 2) return false;
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (shorter.length >= 3 && longer.includes(shorter)) return true;
+  return false;
+}
+
+/**
+ * 查重复 / 类似物料（字段优先级：型号 > 品牌 > 封装 > 规格/名称 > 描述）
+ * - duplicates(强重复): 型号 + 品牌 + 封装 完全一致
+ * - similar(模糊): 型号相似（如 TPS7A7002 / TPS7A7002A），或品牌+封装相同且型号空等辅助命中
+ */
+export function findDuplicateOrSimilar(data, { excludeId = null } = {}) {
+  const db = getDb();
+  const specN = normText(data.spec);
+  const brandN = normText(data.manufacturer ?? data.brand);
+  const pkgN = normText(data.package);
+  const nameN = normText(data.material_name);
+  const remarkN = normText(data.remark);
+  const codeN = String(data.material_code || '').trim().toUpperCase();
+
+  let rows;
+  if (data.category) {
+    rows = db
+      .prepare(
+        `SELECT id, material_code, material_name, spec, package, manufacturer, remark,
+                category, subcategory
+         FROM materials WHERE status = 1 AND category = ?`
+      )
+      .all(data.category);
+  } else {
+    rows = db
+      .prepare(
+        `SELECT id, material_code, material_name, spec, package, manufacturer, remark,
+                category, subcategory
+         FROM materials WHERE status = 1`
+      )
+      .all();
+  }
+
+  const duplicates = [];
+  const similar = [];
+
+  for (const row of rows) {
+    if (excludeId != null && Number(row.id) === Number(excludeId)) continue;
+    if (String(row.material_code || '').trim().toUpperCase() === codeN) continue;
+
+    const rSpec = normText(row.spec);
+    const rBrand = normText(row.manufacturer);
+    const rPkg = normText(row.package);
+    const rName = normText(row.material_name);
+    const rRemark = normText(row.remark);
+
+    // 强重复：型号 + 品牌 + 封装 完全一致（三者都要有值才判强重复）
+    const strongDup =
+      specN &&
+      brandN &&
+      pkgN &&
+      specN === rSpec &&
+      brandN === rBrand &&
+      pkgN === rPkg;
+
+    if (strongDup) {
+      duplicates.push({
+        ...briefMaterial(row),
+        matchLevel: 'strong',
+        matchReason: '型号+品牌+封装完全一致',
+      });
+      continue;
+    }
+
+    const reasons = [];
+    // 优先级1：型号相似（最高）
+    if (specN && rSpec && modelSimilar(data.spec, row.spec)) {
+      reasons.push(specN === rSpec ? '型号相同' : '型号相似');
+    }
+    // 优先级2：品牌
+    if (brandN && rBrand && brandN === rBrand) reasons.push('品牌相同');
+    // 优先级3：封装
+    if (pkgN && rPkg && pkgN === rPkg) reasons.push('封装相同');
+    // 优先级4：规格/名称
+    if (nameN && rName && textsSimilar(nameN, rName)) {
+      reasons.push(nameN === rName ? '名称相同' : '名称相近');
+    }
+    // 优先级5：描述
+    if (remarkN && rRemark && remarkN.length >= 4 && textsSimilar(remarkN, rRemark)) {
+      reasons.push('描述相近');
+    }
+
+    // 模糊命中门槛：必须有「型号相似/相同」，或（品牌+封装都相同且型号一侧为空）
+    const hasModelHit = reasons.some((r) => r.startsWith('型号'));
+    const brandPkgFallback =
+      !specN &&
+      brandN &&
+      pkgN &&
+      brandN === rBrand &&
+      pkgN === rPkg;
+    if (!hasModelHit && !brandPkgFallback) continue;
+    if (!reasons.length && brandPkgFallback) {
+      reasons.push('品牌+封装相同（当前无型号）');
+    }
+
+    similar.push({
+      ...briefMaterial(row),
+      matchLevel: 'fuzzy',
+      matchReason: reasons.join('、'),
+    });
+  }
+
+  const rank = (item) => {
+    if (item.matchLevel === 'strong') return 0;
+    if (String(item.matchReason || '').includes('型号相同')) return 1;
+    if (String(item.matchReason || '').includes('型号相似')) return 2;
+    return 3;
+  };
+  duplicates.sort((a, b) => String(a.materialCode).localeCompare(String(b.materialCode)));
+  similar.sort(
+    (a, b) =>
+      rank(a) - rank(b) || String(a.materialCode).localeCompare(String(b.materialCode))
+  );
+
+  const dupSlice = duplicates.slice(0, 20);
+  const simSlice = similar.slice(0, 20);
+  return {
+    duplicates: dupSlice,
+    similar: simSlice,
+    matchLevel: dupSlice.length ? 'strong' : simSlice.length ? 'fuzzy' : 'none',
+    input: {
+      materialCode: data.material_code || null,
+      materialName: data.material_name || null,
+      spec: data.spec || null,
+      brand: data.manufacturer ?? data.brand ?? null,
+      package: data.package || null,
+      remark: data.remark || null,
+    },
+  };
+}
+
+function assertNoDuplicateContent(data, { excludeId = null, force = false } = {}) {
+  const hit = findDuplicateOrSimilar(data, { excludeId });
+  const { duplicates, similar } = hit;
+  if ((duplicates.length || similar.length) && !force) {
+    const level = duplicates.length ? 'strong' : 'fuzzy';
+    const list = duplicates.length ? duplicates : similar;
+    const sample = list
+      .slice(0, 3)
+      .map((d) => `${d.materialCode}（${d.matchReason}）`)
+      .join('；');
+    throw new AppError(
+      level === 'strong'
+        ? `强重复：型号+品牌+封装与已有档案一致。${sample}`
+        : `发现相似物料（型号相近等）：${sample}`,
+      409,
+      40901,
+      {
+        duplicates,
+        similar,
+        needConfirm: true,
+        matchLevel: level,
+        input: hit.input,
+      }
+    );
+  }
+  return hit;
+}
+
+/**
+ * 建议编码：
+ * - 半成品/MOD：6 位 MD0001（大类M + 子类D + 4位流水）
+ * - 其它：类别缩写-品牌-流水（如 IC-TI-000001）
+ */
+export function suggestMaterialCode(body = {}) {
+  const category = resolveCategoryCode(body.category);
+  const subcategory = normalizeSubcategory(
+    category,
+    body.subcategory != null && body.subcategory !== ''
+      ? String(body.subcategory).trim()
+      : null
+  );
+  if (!category || !isValidCategory(category)) {
+    throw new AppError('请先选择有效分类', 400);
+  }
+  if (!subcategory) {
+    throw new AppError('请先选择子分类后再生成编码', 400);
+  }
+  if (!isValidSubcategory(category, subcategory)) {
+    throw new AppError('子分类与分类不匹配', 400);
+  }
+
+  // 半成品 → MD0001
+  if (category === 'mod') {
+    const letter1 = CATEGORY_LETTER.mod || 'M';
+    const letter2 = SUBCATEGORY_LETTER['mod:MOD'] || 'D';
+    const prefix = `${letter1}${letter2}`;
+    const serial = nextSerialForCodePrefix(prefix);
+    const materialCode = `${prefix}${String(serial).padStart(4, '0')}`;
+    return {
+      materialCode,
+      typeCode: prefix,
+      brandSlug: null,
+      serial,
+      prefix,
+      rule: '大类+子类+流水（半成品）',
+      example: 'MD0001',
+    };
+  }
+
+  const typeCode = resolveTypeCode(category, subcategory);
+  if (!typeCode) throw new AppError('无法识别类别缩写，请选择分类/子类', 400);
+
+  const brandSlug = normalizeBrandSlug(body.brand ?? body.manufacturer);
+  if (!brandSlug) throw new AppError('请先填写品牌后再生成编码', 400);
+
+  const prefix = `${typeCode}-${brandSlug}-`;
+  const serial = nextSerialForCodePrefix(prefix);
+  const materialCode = `${prefix}${String(serial).padStart(6, '0')}`;
+
+  return {
+    materialCode,
+    typeCode,
+    brandSlug,
+    serial,
+    prefix,
+    rule: '类别-品牌-流水号',
+    example: `${typeCode}-${brandSlug}-000001`,
+  };
+}
+
+function nextSerialForCodePrefix(prefix) {
+  const db = getDb();
+  const like = `${prefix.replace(/%/g, '\\%').replace(/_/g, '\\_')}%`;
+  const rows = db
+    .prepare(
+      `SELECT material_code FROM materials
+       WHERE material_code LIKE ? ESCAPE '\\'`
+    )
+    .all(like);
+
+  let max = 0;
+  const re = new RegExp(
+    `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`,
+    'i'
+  );
+  for (const row of rows) {
+    const m = String(row.material_code || '').match(re);
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return max + 1;
+}
+
+/** 编码是否已存在（唯一 ID 校验） */
+export function checkMaterialCode(body = {}) {
+  const code = String(body.materialCode || body.material_code || '').trim();
+  if (!code) throw new AppError('编码不能为空', 400);
+  const excludeId = body.excludeId != null ? Number(body.excludeId) : null;
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, material_code, material_name, spec, package, manufacturer, remark,
+              category, subcategory
+       FROM materials
+       WHERE UPPER(material_code) = UPPER(?)`
+    )
+    .get(code);
+
+  if (!row || (excludeId != null && Number(row.id) === excludeId)) {
+    return { exists: false, material: null };
+  }
+  return {
+    exists: true,
+    material: briefMaterial(row),
+  };
+}
+
 export function listMaterials(query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
-  const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
+  const pageSize = Math.min(200, Math.max(1, Number(query.pageSize) || 50));
   const offset = (page - 1) * pageSize;
+  const sort = String(query.sort || 'code').toLowerCase();
 
   const where = [];
   const params = [];
@@ -104,13 +573,13 @@ export function listMaterials(query = {}) {
   const keyword = String(query.q || query.keyword || '').trim();
   if (keyword) {
     where.push(
-      `(material_code LIKE ? OR material_name LIKE ? OR IFNULL(spec,'') LIKE ? OR IFNULL(package,'') LIKE ?)`
+      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ?)`
     );
     const like = `%${keyword}%`;
     params.push(like, like, like, like);
   }
   if (query.category) {
-    where.push('category = ?');
+    where.push('m.category = ?');
     params.push(resolveCategoryCode(query.category));
   }
 
@@ -118,13 +587,44 @@ export function listMaterials(query = {}) {
   const db = getDb();
 
   const total = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM materials ${whereSql}`)
+    .prepare(`SELECT COUNT(*) AS cnt FROM materials m ${whereSql}`)
     .get(...params).cnt;
+
+  let orderSql = 'ORDER BY m.material_code ASC';
+  if (sort === 'recent' || sort === 'newest') {
+    orderSql = 'ORDER BY m.created_at DESC, m.id DESC';
+  } else if (sort === 'usage' || sort === 'frequent' || sort === 'hot') {
+    orderSql = 'ORDER BY usage_score DESC, m.material_code ASC';
+  }
 
   const rows = db
     .prepare(
-      `SELECT * FROM materials ${whereSql}
-       ORDER BY updated_at DESC, id DESC
+      `SELECT m.*,
+         (SELECT COUNT(*) FROM bom_items bi
+           WHERE bi.material_id = m.id OR UPPER(bi.material_code) = UPPER(m.material_code)
+         ) AS bom_ref_count,
+         (
+           (SELECT COUNT(*) FROM kit_items ki
+             JOIN kit_orders ko ON ko.id = ki.kit_order_id
+             WHERE ki.material_id = m.id AND ko.status = 'issued')
+           +
+           (SELECT COUNT(*) FROM work_order_bom_snapshot ws
+             WHERE ws.material_id = m.id OR UPPER(ws.material_code) = UPPER(m.material_code))
+         ) AS prod_use_count,
+         (
+           (SELECT COUNT(*) FROM bom_items bi
+             WHERE bi.material_id = m.id OR UPPER(bi.material_code) = UPPER(m.material_code)) * 10
+           +
+           (SELECT COUNT(*) FROM kit_items ki
+             JOIN kit_orders ko ON ko.id = ki.kit_order_id
+             WHERE ki.material_id = m.id AND ko.status = 'issued')
+           +
+           (SELECT COUNT(*) FROM work_order_bom_snapshot ws
+             WHERE ws.material_id = m.id OR UPPER(ws.material_code) = UPPER(m.material_code))
+         ) AS usage_score
+       FROM materials m
+       ${whereSql}
+       ${orderSql}
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset);
@@ -134,6 +634,11 @@ export function listMaterials(query = {}) {
     total,
     page,
     pageSize,
+    sort: sort === 'recent' || sort === 'newest'
+      ? 'recent'
+      : sort === 'usage' || sort === 'frequent' || sort === 'hot'
+        ? 'usage'
+        : 'code',
   };
 }
 
@@ -142,7 +647,67 @@ export function getMaterialById(id) {
     .prepare('SELECT * FROM materials WHERE id = ?')
     .get(Number(id));
   if (!row) throw new AppError('物料不存在', 404);
-  return mapMaterial(row);
+  ensureKnowledgeRow(row.id);
+  const base = mapMaterial(row);
+  const stats = usageStatsForMaterial(row.id, row.material_code);
+  const bomRefs = listMaterialBomRefs(row.id);
+  return {
+    ...base,
+    ...stats,
+    bomRefs,
+    knowledge: mapKnowledge(loadKnowledge(row.id)),
+  };
+}
+
+export function updateMaterialKnowledge(id, body = {}) {
+  const mid = Number(id);
+  const current = getDb().prepare('SELECT id FROM materials WHERE id = ?').get(mid);
+  if (!current) throw new AppError('物料不存在', 404);
+  ensureKnowledgeRow(mid);
+
+  let datasheetPath = body.datasheetPath;
+  if (body.datasheetBase64) {
+    datasheetPath = saveBase64File(
+      'datasheet',
+      body.datasheetFileName || 'datasheet.pdf',
+      body.datasheetBase64
+    );
+  }
+
+  let imagePath = body.imagePath;
+  if (body.imageBase64) {
+    imagePath = saveBase64File(
+      'material-images',
+      body.imageFileName || 'material.jpg',
+      body.imageBase64
+    );
+  }
+
+  const kn = loadKnowledge(mid);
+  getDb()
+    .prepare(
+      `UPDATE material_knowledge SET
+        description = ?,
+        datasheet_path = ?,
+        alternate_parts = ?,
+        notes = ?,
+        applications = ?,
+        pack_qty = ?,
+        image_path = ?,
+        updated_at = datetime('now', 'localtime')
+       WHERE material_id = ?`
+    )
+    .run(
+      body.description !== undefined ? body.description : kn.description,
+      datasheetPath !== undefined ? datasheetPath : kn.datasheet_path,
+      body.alternateParts !== undefined ? body.alternateParts : kn.alternate_parts,
+      body.notes !== undefined ? body.notes : kn.notes,
+      body.applications !== undefined ? body.applications : kn.applications,
+      body.packQty !== undefined ? (body.packQty != null ? String(body.packQty).trim() : null) : kn.pack_qty,
+      imagePath !== undefined ? imagePath : kn.image_path,
+      mid
+    );
+  return getMaterialById(mid);
 }
 
 export function createMaterial(body) {
@@ -151,9 +716,24 @@ export function createMaterial(body) {
 
   const db = getDb();
   const exists = db
-    .prepare('SELECT id FROM materials WHERE material_code = ?')
+    .prepare('SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?)')
     .get(data.material_code);
-  if (exists) throw new AppError('编码已存在', 400);
+  if (exists) {
+    throw new AppError('编码已存在', 409, 40902, {
+      needConfirm: false,
+      codeExists: true,
+      material: briefMaterial(
+        db
+          .prepare(
+            `SELECT id, material_code, material_name, spec, package, manufacturer, remark,
+                    category, subcategory FROM materials WHERE UPPER(material_code) = UPPER(?)`
+          )
+          .get(data.material_code)
+      ),
+    });
+  }
+
+  assertNoDuplicateContent(data, { force: !!body.forceConfirm });
 
   db.exec('BEGIN');
   try {
@@ -180,6 +760,10 @@ export function createMaterial(body) {
 
     const materialId = Number(result.lastInsertRowid);
     db.prepare(`INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`).run(materialId);
+    db.prepare(
+      `INSERT INTO material_knowledge (material_id, description, alternate_parts, notes, applications)
+       VALUES (?, '', '', '', '')`
+    ).run(materialId);
 
     db.exec('COMMIT');
     return getMaterialById(materialId);
@@ -211,12 +795,33 @@ export function updateMaterial(id, body) {
   };
   validateMaterialData(merged, { requireAll: true });
 
-  if (merged.material_code !== current.material_code) {
+  if (String(merged.material_code).toUpperCase() !== String(current.material_code).toUpperCase()) {
     const exists = getDb()
-      .prepare('SELECT id FROM materials WHERE material_code = ? AND id != ?')
+      .prepare(
+        'SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?) AND id != ?'
+      )
       .get(merged.material_code, Number(id));
-    if (exists) throw new AppError('编码已存在', 400);
+    if (exists) {
+      throw new AppError('编码已存在', 409, 40902, {
+        needConfirm: false,
+        codeExists: true,
+        material: briefMaterial(
+          getDb()
+            .prepare(
+              `SELECT id, material_code, material_name, spec, package, manufacturer, remark,
+                      category, subcategory FROM materials
+               WHERE UPPER(material_code) = UPPER(?) AND id != ?`
+            )
+            .get(merged.material_code, Number(id))
+        ),
+      });
+    }
   }
+
+  assertNoDuplicateContent(merged, {
+    excludeId: Number(id),
+    force: !!body.forceConfirm,
+  });
 
   getDb()
     .prepare(
@@ -334,6 +939,7 @@ export function importMaterials(items) {
     skipped: 0,
     updated: 0,
     failed: [],
+    similarWarnings: [],
   };
 
   const db = getDb();
@@ -362,6 +968,9 @@ export function importMaterials(items) {
      WHERE id = ?`
   );
 
+  const seenCodes = new Set();
+  const seenContent = new Map(); // norm(name|spec|pkg) -> materialCode
+
   db.exec('BEGIN');
   try {
     for (let i = 0; i < items.length; i += 1) {
@@ -370,6 +979,15 @@ export function importMaterials(items) {
       try {
         const data = normalizePayload(row, { partial: false });
         validateMaterialData(data, { requireAll: true });
+        const codeKey = String(data.material_code).trim().toUpperCase();
+        if (seenCodes.has(codeKey)) {
+          result.failed.push({
+            line,
+            materialCode: data.material_code,
+            message: '导入文件内编码重复',
+          });
+          continue;
+        }
 
         const existing = findStmt.get(data.material_code);
         if (existing) {
@@ -401,7 +1019,40 @@ export function importMaterials(items) {
           } else {
             result.skipped += 1;
           }
+          seenCodes.add(codeKey);
           continue;
+        }
+
+        // 导入内强重复键：型号+品牌+封装
+        const contentKey = `${normText(data.spec)}|${normText(data.manufacturer)}|${normText(data.package)}`;
+        if (contentKey !== '||' && seenContent.has(contentKey)) {
+          result.failed.push({
+            line,
+            materialCode: data.material_code,
+            message: `与导入文件内 ${seenContent.get(contentKey)} 强重复（型号+品牌+封装）`,
+          });
+          continue;
+        }
+
+        const { duplicates, similar } = findDuplicateOrSimilar(data);
+        if (duplicates.length) {
+          result.failed.push({
+            line,
+            materialCode: data.material_code,
+            message: `与已有物料强重复：${duplicates
+              .slice(0, 2)
+              .map((d) => d.materialCode)
+              .join('、')}（型号+品牌+封装）`,
+          });
+          continue;
+        }
+        if (similar.length) {
+          result.similarWarnings.push({
+            line,
+            materialCode: data.material_code,
+            materialName: data.material_name,
+            similar: similar.slice(0, 5),
+          });
         }
 
         const inserted = insertMaterial.run(
@@ -415,6 +1066,8 @@ export function importMaterials(items) {
           data.remark ?? null
         );
         insertInventory.run(Number(inserted.lastInsertRowid));
+        seenCodes.add(codeKey);
+        if (contentKey !== '||') seenContent.set(contentKey, data.material_code);
         result.created += 1;
       } catch (err) {
         result.failed.push({

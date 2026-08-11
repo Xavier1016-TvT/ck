@@ -12,19 +12,19 @@ export function fetchProduct(id) {
   return request(`/api/products/${id}`);
 }
 
+export function suggestProductCode(payload = {}) {
+  return request('/api/products/suggest-code', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function createProduct(body) {
   return request('/api/products', { method: 'POST', body: JSON.stringify(body) });
 }
 
 export function updateProduct(id, body) {
   return request(`/api/products/${id}`, { method: 'PUT', body: JSON.stringify(body) });
-}
-
-export function updateProductKnowledge(id, body) {
-  return request(`/api/products/${id}/knowledge`, {
-    method: 'PUT',
-    body: JSON.stringify(body),
-  });
 }
 
 export function deleteProduct(id) {

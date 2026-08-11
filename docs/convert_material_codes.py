@@ -3,9 +3,11 @@
 
 包装位（旧料号字母前缀后的 01/02/03）只对 L/D/ZD/Q/U 生效：
   L / D / ZD / Q : 01=小盘(-X)  02=大盘(-D)
-  U              : 01=托盘(-T)  02=小盘(-X)  03=大盘(-D)
-电阻/电容/LED 的中间两位是封装尺寸，不加 -X/-D/-T。
-新号示例：PL-X0001、SD-D0003、SI-T0001、PR0042。
+  U              : 01=托盘(-T)  02=小盘(-X)  03=大盘(-D)  04管装→-D
+电阻/电容中间两位多数是封装尺寸，不加 -X/-D/-T；但以下类型码单独分前缀：
+  R06 → PA 合金电阻；  R07 → PB 排阻；  RT → PN 热敏电阻
+  C07 → PT 钽电容；    C08 → PS 固态电容
+新号示例：PL-X0001、SD-D0003、SI-T0001、PR0042、PA0001、PB0001、PT0001。
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ PACK_RULES = {
 # 旧前缀 -> (新前缀, 大类code, 大类名, 子类名, 默认物料名, 备注说明)
 PREFIX_MAP = {
     "R": ("PR", "passive", "无源元器件", "电阻", "贴片电阻", ""),
-    "RT": ("PR", "passive", "无源元器件", "电阻", "NTC热敏电阻", "原前缀RT，归电阻类"),
+    "RT": ("PN", "passive", "无源元器件", "热敏电阻", "NTC热敏电阻", "原前缀RT"),
     "C": ("PC", "passive", "无源元器件", "电容", "贴片电容", ""),
     "L": ("PL", "passive", "无源元器件", "电感", "贴片电感", ""),
     "FB": ("PF", "passive", "无源元器件", "滤波器", "磁珠", "原前缀FB磁珠"),
@@ -64,7 +66,16 @@ PREFIX_MAP = {
     "PRES": ("SN", "semiconductor", "半导体器件", "传感器", "传感器", "原前缀PRES"),
     "S": ("SN", "semiconductor", "半导体器件", "传感器", "传感器", "原前缀S"),
     "OC": ("SI", "semiconductor", "半导体器件", "IC", "光耦", "原前缀OC，归IC"),
-    "M": ("A1", "pcba", "PCBA", "已贴片", "模块", "原前缀M，归PCBA"),
+    "M": ("MD", "mod", "半成品", "MOD", "模块", "原前缀M，归半成品/MOD"),
+}
+
+# 电阻/电容：字母后两位为类型码时，覆盖 PREFIX_MAP 默认映射
+# R06=合金电阻；R07=排阻；C07=钽电容；C08=固态电容（RT 已在 PREFIX_MAP）
+TYPE_CODE_OVERRIDES = {
+    ("R", "06"): ("PA", "passive", "无源元器件", "合金电阻", "合金电阻", "旧号R06，从电阻中分出"),
+    ("R", "07"): ("PB", "passive", "无源元器件", "排阻", "排阻", "旧号R07，从电阻中分出"),
+    ("C", "07"): ("PT", "passive", "无源元器件", "钽电容", "钽电容", "旧号C07，从电容中分出"),
+    ("C", "08"): ("PS", "passive", "无源元器件", "固态电容", "固态电容", "旧号C08，从电容中分出"),
 }
 
 # 电阻号段（欧姆）——在同一封装组内再套用
@@ -99,6 +110,30 @@ def old_prefix(code: str) -> str:
             return p
     m = re.match(r"^[A-Z]+", code)
     return m.group(0) if m else "?"
+
+
+def mid_type_code(old_code: str, old_pref: str) -> str:
+    """字母前缀后的两位数字（封装尺寸或类型码）。"""
+    rest = old_code.strip().upper()[len(old_pref) :]
+    m = re.match(r"^(\d{2})", rest)
+    return m.group(1) if m else ""
+
+
+def resolve_mapping(old_code: str, old_pref: str):
+    """返回 (新前缀, 大类code, 大类名, 子类, 物料名, 备注)。"""
+    base = PREFIX_MAP[old_pref]
+    type_code = mid_type_code(old_code, old_pref)
+    override = TYPE_CODE_OVERRIDES.get((old_pref, type_code))
+    return override if override else base
+
+
+def clean_spec_model(old_pref: str, text: str) -> str:
+    """规格型号清洗：LED 类去掉规格开头的 LED 字样。"""
+    s = (text or "").replace("\n", " ").strip()
+    s = re.sub(r"\s+", " ", s)
+    if old_pref == "LED":
+        s = re.sub(r"^LED\s*", "", s, flags=re.IGNORECASE).strip()
+    return s
 
 
 def parse_pack_info(old_code: str, old_pref: str) -> tuple[str, str, str]:
@@ -247,10 +282,10 @@ def package_sort_key(pkg: str):
 
 def value_sort_key(new_prefix: str, spec_model: str, pkg: str, old_pref: str):
     pkg_key = package_sort_key(pkg)
-    if new_prefix == "PR":
+    if new_prefix in ("PR", "PA", "PB", "PN"):
         ohm = parse_resistance_ohm(spec_model)
         return (*pkg_key, 0 if ohm is not None else 1, ohm if ohm is not None else 0, old_pref, spec_model)
-    if new_prefix == "PC":
+    if new_prefix in ("PC", "PT", "PS"):
         pf = parse_cap_pf(spec_model)
         return (*pkg_key, 0 if pf is not None else 1, pf if pf is not None else 0, spec_model)
     if new_prefix == "PL":
@@ -262,9 +297,21 @@ def value_sort_key(new_prefix: str, spec_model: str, pkg: str, old_pref: str):
     return (*pkg_key, old_pref, spec_model)
 
 
-def allocate_resistor_codes(items: list[dict]) -> None:
-    """先按封装排序，同封装内按阻值；号段仍按阻值落入预留区间。"""
-    items.sort(key=lambda x: value_sort_key("PR", x["规格型号"], x["封装"], x["旧前缀"]))
+def allocate_resistor_codes(items: list[dict], new_prefix: str = "PR") -> None:
+    """先按封装排序，同封装内按阻值；号段仍按阻值落入预留区间（仅普通电阻 PR）。"""
+    items.sort(key=lambda x: value_sort_key(new_prefix, x["规格型号"], x["封装"], x["旧前缀"]))
+    # 合金/热敏：独立前缀，各自从 0001 顺序编号，不再挤占 PR 号段
+    if new_prefix != "PR":
+        for i, it in enumerate(items, start=1):
+            if i > 9999:
+                raise RuntimeError(f"{new_prefix} 超过 9999")
+            it["新料号"] = f"{new_prefix}{i:04d}"
+            ohm = parse_resistance_ohm(it["规格型号"])
+            pkg = it["封装"] or "（空）"
+            extra = f"；阻值≈{ohm}Ω" if ohm is not None else ""
+            it["排序依据"] = f"封装[{pkg}]优先{extra}"
+        return
+
     used: set[int] = set()
     overflow = 800
 
@@ -294,7 +341,7 @@ def allocate_resistor_codes(items: list[dict]) -> None:
 
 def _sort_extra(new_prefix: str, it: dict) -> str:
     pkg = it["封装"] or "（空）"
-    if new_prefix == "PC":
+    if new_prefix in ("PC", "PT", "PS"):
         v = parse_cap_pf(it["规格型号"])
         extra = f"；容值≈{v}pF" if v is not None else ""
     elif new_prefix == "PL":
@@ -303,6 +350,9 @@ def _sort_extra(new_prefix: str, it: dict) -> str:
     elif new_prefix == "PX":
         v = parse_freq_mhz(it["规格型号"])
         extra = f"；频率≈{v}MHz" if v is not None else ""
+    elif new_prefix in ("PR", "PA", "PB", "PN"):
+        v = parse_resistance_ohm(it["规格型号"])
+        extra = f"；阻值≈{v}Ω" if v is not None else ""
     else:
         extra = f"；旧前缀{it['旧前缀']}"
     pack = it.get("包装") or ""
@@ -372,9 +422,9 @@ def main():
         if pref not in PREFIX_MAP:
             unknown.append((old, origin_name, origin_spec))
             continue
-        new_pref, cat, cat_label, sub, mat_name, remark = PREFIX_MAP[pref]
+        new_pref, cat, cat_label, sub, mat_name, remark = resolve_mapping(old, pref)
         pack_code, pack_suffix, pack_label = parse_pack_info(old, pref)
-        spec_model = origin_name.replace("\n", " ")
+        spec_model = clean_spec_model(pref, origin_name)
         package = normalize_package(origin_spec)
         items.append(
             {
@@ -402,10 +452,11 @@ def main():
     for it in items:
         groups[it["新前缀"]].append(it)
 
-    if "PR" in groups:
-        allocate_resistor_codes(groups["PR"])
+    for resistor_pref in ("PR", "PA", "PB", "PN"):
+        if resistor_pref in groups:
+            allocate_resistor_codes(groups[resistor_pref], resistor_pref)
     for pref, group in groups.items():
-        if pref == "PR":
+        if pref in ("PR", "PA", "PB", "PN"):
             continue
         allocate_sequential(group, pref)
 
@@ -506,9 +557,10 @@ def main():
         "包装（仅 L/D/ZD/Q/U）：读旧号字母后两位，写进新号两个字母后的 -X/-D/-T",
         "  L/D/ZD/Q：01小盘→-X  02大盘→-D    例 L01601→PL-X0001；L02704→PL-D0001",
         "  U芯片：01托盘→-T  02小盘→-X  03大盘→-D  04管装→并入-D    例 U01101→SI-T0001；U04101→SI-D…",
-        "电阻R/电容C/LED 的中间两位是封装尺寸，不加 -X/-D/-T，仍如 PR0042、PC0010、SD0001",
-        "蜂鸣器BZ→连接器CW；模块M→PCBA(A1)；天线ANT/铜条CB/继电器K→开关类",
-        "LED→二极管SD（无包装后缀）；电阻号段：0001-0199(≤1K)/0200-0399/0400-0599/0600-0799/0800+",
+        "电阻R/电容C/LED 中间两位多数是封装尺寸，不加 -X/-D/-T；特例单独分前缀：",
+        "  R06→PA合金电阻；R07→PB排阻；RT→PN热敏电阻；C07→PT钽电容；C08→PS固态电容",
+        "蜂鸣器BZ→连接器CW；模块M→半成品(MD)；原 PCBA(A1) 归产品档案；天线ANT/铜条CB/继电器K→开关类",
+        "LED→二极管SD（无包装后缀）；普通电阻PR号段：0001-0199(≤1K)/0200-0399/0400-0599/0600-0799/0800+",
         "黄色行=需人工确认（子类留空，或包装码解析失败）",
     ]:
         rule_ws.append([line])

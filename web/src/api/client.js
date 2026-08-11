@@ -43,6 +43,7 @@ export async function request(path, options = {}) {
     const err = new Error(body.message || '请求失败');
     err.code = body.code;
     err.status = res.status;
+    err.data = body.data ?? null;
     throw err;
   }
 

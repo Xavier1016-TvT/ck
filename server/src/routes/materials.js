@@ -28,11 +28,80 @@ router.post('/import', authorize('admin', 'warehouse'), (req, res, next) => {
   }
 });
 
+/** POST /api/materials/suggest-code —— 按 类别-品牌-流水 建议编码 */
+router.post('/suggest-code', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = materialService.suggestMaterialCode(req.body || {});
+    return ok(res, data);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** POST /api/materials/check-code —— 编码是否已存在 */
+router.post('/check-code', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = materialService.checkMaterialCode(req.body || {});
+    return ok(res, data);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** POST /api/materials/check-similar —— 保存前查重/类似 */
+router.post('/check-similar', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const brand =
+      body.brand !== undefined
+        ? body.brand
+        : body.manufacturer !== undefined
+          ? body.manufacturer
+          : null;
+    const data = {
+      material_code: String(body.materialCode || '').trim(),
+      material_name: String(body.materialName || '').trim(),
+      spec: body.spec != null ? String(body.spec).trim() : null,
+      package: body.package != null ? String(body.package).trim() : null,
+      manufacturer: brand != null && brand !== '' ? String(brand).trim() : null,
+      brand: brand != null && brand !== '' ? String(brand).trim() : null,
+      remark: body.remark != null ? String(body.remark).trim() : null,
+      category: body.category,
+    };
+    const result = materialService.findDuplicateOrSimilar(data, {
+      excludeId: body.excludeId || null,
+    });
+    return ok(res, result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
 /** GET /api/materials/:id */
 router.get('/:id', (req, res, next) => {
   try {
     const data = materialService.getMaterialById(req.params.id);
     return ok(res, data);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** GET /api/materials/:id/bom-refs —— 被哪些产品 BOM 引用 */
+router.get('/:id/bom-refs', (req, res, next) => {
+  try {
+    const list = materialService.listMaterialBomRefs(req.params.id);
+    return ok(res, { list });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** PUT /api/materials/:id/knowledge —— 物料知识卡 */
+router.put('/:id/knowledge', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = materialService.updateMaterialKnowledge(req.params.id, req.body || {});
+    return ok(res, data, '知识卡已保存');
   } catch (err) {
     return next(err);
   }

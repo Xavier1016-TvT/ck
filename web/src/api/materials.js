@@ -11,6 +11,21 @@ export function fetchMaterials(params = {}) {
   return request(`/api/materials${qs ? `?${qs}` : ''}`);
 }
 
+export function fetchMaterial(id) {
+  return request(`/api/materials/${id}`);
+}
+
+export function updateMaterialKnowledge(id, payload) {
+  return request(`/api/materials/${id}/knowledge`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMaterialBomRefs(id) {
+  return request(`/api/materials/${id}/bom-refs`);
+}
+
 export function createMaterial(payload) {
   return request('/api/materials', {
     method: 'POST',
@@ -21,6 +36,27 @@ export function createMaterial(payload) {
 export function updateMaterial(id, payload) {
   return request(`/api/materials/${id}`, {
     method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function suggestMaterialCode(payload) {
+  return request('/api/materials/suggest-code', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function checkMaterialCode(payload) {
+  return request('/api/materials/check-code', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function checkSimilarMaterial(payload) {
+  return request('/api/materials/check-similar', {
+    method: 'POST',
     body: JSON.stringify(payload),
   });
 }

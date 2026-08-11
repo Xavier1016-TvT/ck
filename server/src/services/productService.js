@@ -1,5 +1,9 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
+import {
+  PRODUCT_CATEGORY_PCBA,
+  resolveProductCodePrefix,
+} from '../constants/products.js';
 import { saveBase64File } from './uploadService.js';
 
 function mapProduct(row, knowledge = null) {
@@ -48,7 +52,7 @@ export function listProducts(query = {}) {
   const q = String(query.q || '').trim();
   if (q) {
     where.push(
-      `(p.product_code LIKE ? OR p.product_name LIKE ? OR IFNULL(p.model,'') LIKE ? OR IFNULL(p.spec,'') LIKE ?)`
+      `(p.product_code LIKE ? OR p.product_name LIKE ? OR IFNULL(p.brand,'') LIKE ? OR IFNULL(p.remark,'') LIKE ?)`
     );
     const like = `%${q}%`;
     params.push(like, like, like, like);
@@ -109,10 +113,14 @@ function validateBody(body, requireAll = true) {
     const mat = getDb().prepare('SELECT id FROM materials WHERE id = ?').get(materialId);
     if (!mat) throw new AppError('关联物料不存在', 400);
   }
+  const categoryRaw =
+    body.category !== undefined && body.category !== null && String(body.category).trim() !== ''
+      ? String(body.category).trim()
+      : PRODUCT_CATEGORY_PCBA;
   return {
     productCode,
     productName,
-    category: body.category ? String(body.category).trim() : null,
+    category: categoryRaw,
     model: body.model ? String(body.model).trim() : null,
     spec: body.spec ? String(body.spec).trim() : null,
     package: body.package ? String(body.package).trim() : null,
@@ -121,6 +129,102 @@ function validateBody(body, requireAll = true) {
     materialId,
     remark: body.remark ? String(body.remark).trim() : null,
   };
+}
+
+/**
+ * 产品编码建议：沿用原 PCBA 物料规则 A + 1 + 4位流水 → A10001
+ */
+export function suggestProductCode(body = {}) {
+  const category = body.category
+    ? String(body.category).trim()
+    : PRODUCT_CATEGORY_PCBA;
+  const prefix = resolveProductCodePrefix(category);
+  const serial = nextProductSerial(prefix);
+  const productCode = `${prefix}${String(serial).padStart(4, '0')}`;
+  return {
+    productCode,
+    category: category || PRODUCT_CATEGORY_PCBA,
+    prefix,
+    serial,
+    rule: 'PCBA：大类A+子类1+4位流水',
+    example: 'A10001',
+  };
+}
+
+function nextProductSerial(prefix) {
+  const db = getDb();
+  const like = `${String(prefix).replace(/%/g, '\\%').replace(/_/g, '\\_')}%`;
+  const productRows = db
+    .prepare(`SELECT product_code AS code FROM products WHERE product_code LIKE ? ESCAPE '\\'`)
+    .all(like);
+  const materialRows = db
+    .prepare(`SELECT material_code AS code FROM materials WHERE material_code LIKE ? ESCAPE '\\'`)
+    .all(like);
+  let max = 0;
+  const re = new RegExp(
+    `^${String(prefix).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`,
+    'i'
+  );
+  for (const row of [...productRows, ...materialRows]) {
+    const m = String(row.code || '').match(re);
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return max + 1;
+}
+
+/**
+ * 为产品建立/复用库存物料（同编码、分类成品 PCBA），贴回成品可入库
+ */
+function ensureProductStockMaterial(data, { existingMaterialId = null } = {}) {
+  const db = getDb();
+  if (existingMaterialId) {
+    const mat = db.prepare('SELECT id FROM materials WHERE id = ?').get(Number(existingMaterialId));
+    if (mat) return Number(mat.id);
+  }
+
+  const code = String(data.productCode).trim();
+  const existing = db
+    .prepare('SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?)')
+    .get(code);
+  if (existing) {
+    db.prepare(
+      `UPDATE materials SET
+         material_name = ?,
+         manufacturer = COALESCE(?, manufacturer),
+         unit = ?,
+         category = 'pcba',
+         subcategory = '已贴片',
+         updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(data.productName, data.brand, data.unit || 'PCS', existing.id);
+    return Number(existing.id);
+  }
+
+  const result = db
+    .prepare(
+      `INSERT INTO materials (
+         material_code, material_name, spec, package, category, subcategory,
+         unit, manufacturer, mpn, min_stock, remark, status
+       ) VALUES (?, ?, ?, ?, 'pcba', '已贴片', ?, ?, NULL, 0, ?, 1)`
+    )
+    .run(
+      code,
+      data.productName,
+      data.productName,
+      'PCBA',
+      data.unit || 'PCS',
+      data.brand || null,
+      data.remark ? `产品库存：${data.remark}` : '产品成品库存物料'
+    );
+  const materialId = Number(result.lastInsertRowid);
+  db.prepare(`INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`).run(materialId);
+  db.prepare(
+    `INSERT INTO material_knowledge (material_id, description, alternate_parts, notes, applications)
+     VALUES (?, '', '', '', '')`
+  ).run(materialId);
+  return materialId;
 }
 
 export function createProduct(body) {
@@ -133,6 +237,9 @@ export function createProduct(body) {
 
   db.exec('BEGIN');
   try {
+    const materialId = ensureProductStockMaterial(data, {
+      existingMaterialId: data.materialId,
+    });
     const result = db
       .prepare(
         `INSERT INTO products (
@@ -148,7 +255,7 @@ export function createProduct(body) {
         data.package,
         data.unit,
         data.brand,
-        data.materialId,
+        materialId,
         data.remark
       );
     const id = Number(result.lastInsertRowid);
@@ -187,15 +294,35 @@ export function updateProduct(id, body) {
     .get(data.productCode, Number(id));
   if (dup) throw new AppError('产品编码已存在', 400);
 
-  getDb()
-    .prepare(
+  const db = getDb();
+  db.exec('BEGIN');
+  try {
+    const materialId = ensureProductStockMaterial(data, {
+      existingMaterialId: data.materialId || current.material_id,
+    });
+    // 编码变更时同步库存物料编码
+    if (
+      materialId &&
+      String(data.productCode).toUpperCase() !== String(current.product_code).toUpperCase()
+    ) {
+      const codeTaken = db
+        .prepare(
+          'SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?) AND id != ?'
+        )
+        .get(data.productCode, materialId);
+      if (codeTaken) throw new AppError('库存物料编码已被占用，无法改产品编码', 400);
+      db.prepare(
+        `UPDATE materials SET material_code = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+      ).run(data.productCode, materialId);
+    }
+
+    db.prepare(
       `UPDATE products SET
         product_code=?, category=?, product_name=?, model=?, spec=?, package=?,
         unit=?, brand=?, material_id=?, remark=?,
         updated_at=datetime('now','localtime')
        WHERE id=?`
-    )
-    .run(
+    ).run(
       data.productCode,
       data.category,
       data.productName,
@@ -204,10 +331,15 @@ export function updateProduct(id, body) {
       data.package,
       data.unit,
       data.brand,
-      data.materialId,
+      materialId,
       data.remark,
       Number(id)
     );
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
   return getProduct(id);
 }
 

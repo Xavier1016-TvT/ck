@@ -16,6 +16,13 @@ export function createBom(body) {
   return request('/api/boms', { method: 'POST', body: JSON.stringify(body) });
 }
 
+export function previewBomMatch(body) {
+  return request('/api/boms/match-preview', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
 export function reimportBom(id, body) {
   return request(`/api/boms/${id}/reimport`, { method: 'POST', body: JSON.stringify(body) });
 }

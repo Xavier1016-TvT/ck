@@ -5,22 +5,29 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Select,
   Space,
   Table,
   Typography,
   message,
 } from 'antd';
-import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  PlusOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import {
   createProduct,
   deleteProduct,
   fetchProducts,
+  suggestProductCode,
   updateProduct,
 } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
 
 export default function ProductListPage() {
   const { user } = useAuth();
@@ -34,6 +41,7 @@ export default function ProductListPage() {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [generatingCode, setGeneratingCode] = useState(false);
   const [form] = Form.useForm();
 
   async function load() {
@@ -56,7 +64,7 @@ export default function ProductListPage() {
   function openCreate() {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ unit: 'PCS' });
+    form.setFieldsValue({ unit: 'PCS', category: 'PCBA' });
     setOpen(true);
   }
 
@@ -64,6 +72,23 @@ export default function ProductListPage() {
     setEditing(row);
     form.setFieldsValue(row);
     setOpen(true);
+  }
+
+  async function handleSuggestCode() {
+    setGeneratingCode(true);
+    try {
+      const category = form.getFieldValue('category') || 'PCBA';
+      const data = await suggestProductCode({ category });
+      form.setFieldsValue({
+        productCode: data.productCode,
+        category: data.category || category,
+      });
+      message.success(`已生成产品编码 ${data.productCode}（可手改）`);
+    } catch (e) {
+      message.error(e.message || '生成编码失败');
+    } finally {
+      setGeneratingCode(false);
+    }
   }
 
   async function onSubmit() {
@@ -91,10 +116,14 @@ export default function ProductListPage() {
       <Title level={3} style={{ marginTop: 0 }}>
         产品档案
       </Title>
+      <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+        产品（PCBA）建档后自动生成同编码库存物料，贴装回来可按该编码入库。编码：A1 + 4
+        位流水（如 A10001）。
+      </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder="编码/名称/型号"
+          placeholder="编码/名称"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onPressEnter={() => {
@@ -137,7 +166,6 @@ export default function ProductListPage() {
         columns={[
           { title: '产品编码', dataIndex: 'productCode', width: 140 },
           { title: '名称', dataIndex: 'productName' },
-          { title: '型号', dataIndex: 'model', width: 140 },
           { title: '分类', dataIndex: 'category', width: 100 },
           { title: '关联物料', dataIndex: 'materialCode', width: 120 },
           {
@@ -184,36 +212,50 @@ export default function ProductListPage() {
         destroyOnHidden
       >
         <Form form={form} layout="vertical">
-          <Form.Item name="productCode" label="产品编码" rules={[{ required: true }]}>
-            <Input />
+          <Form.Item name="category" label="分类" rules={[{ required: true, message: '请选择分类' }]}>
+            <Select
+              options={[{ value: 'PCBA', label: 'PCBA' }]}
+              placeholder="PCBA"
+            />
+          </Form.Item>
+          <Form.Item label="产品编码" required extra={!editing ? '可采用自动生成（A10001…），也可手改' : undefined}>
+            <Space.Compact style={{ width: '100%' }}>
+              <Form.Item
+                name="productCode"
+                noStyle
+                rules={[{ required: true, message: '请输入或生成产品编码' }]}
+              >
+                <Input placeholder="如 A10001" />
+              </Form.Item>
+              {!editing ? (
+                <Button
+                  type="primary"
+                  icon={<ThunderboltOutlined />}
+                  loading={generatingCode}
+                  onClick={handleSuggestCode}
+                >
+                  自动生成编码
+                </Button>
+              ) : null}
+            </Space.Compact>
           </Form.Item>
           <Form.Item name="productName" label="产品名称" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="category" label="分类">
-            <Input placeholder="如 PCBA" />
-          </Form.Item>
-          <Form.Item name="model" label="型号">
-            <Input />
-          </Form.Item>
-          <Form.Item name="spec" label="规格">
-            <Input />
-          </Form.Item>
-          <Form.Item name="package" label="封装">
             <Input />
           </Form.Item>
           <Form.Item name="unit" label="单位">
             <Input />
           </Form.Item>
-          <Form.Item name="brand" label="品牌">
+          <Form.Item name="brand" label="厂家">
             <Input />
-          </Form.Item>
-          <Form.Item name="materialId" label="关联物料 ID（PCBA，可选）">
-            <Input placeholder="物料档案里的 id" />
           </Form.Item>
           <Form.Item name="remark" label="备注">
             <Input.TextArea rows={2} />
           </Form.Item>
+          {!editing ? (
+            <Text type="secondary">
+              保存后自动创建「成品 PCBA」库存物料（编码与产品编码相同），用于贴回入库。
+            </Text>
+          ) : null}
         </Form>
       </Modal>
     </div>

@@ -49,6 +49,19 @@ function migrateSchema() {
     console.log('[db] 已迁移: materials.package');
   }
 
+  // 物料知识卡扩展：包装容量、图片
+  if (tableExists(db, 'material_knowledge')) {
+    const knCols = db.prepare(`PRAGMA table_info(material_knowledge)`).all().map((c) => c.name);
+    if (!knCols.includes('pack_qty')) {
+      db.exec(`ALTER TABLE material_knowledge ADD COLUMN pack_qty TEXT`);
+      console.log('[db] 已迁移: material_knowledge.pack_qty');
+    }
+    if (!knCols.includes('image_path')) {
+      db.exec(`ALTER TABLE material_knowledge ADD COLUMN image_path TEXT`);
+      console.log('[db] 已迁移: material_knowledge.image_path');
+    }
+  }
+
   const inboundItemCols = db.prepare(`PRAGMA table_info(inbound_items)`).all().map((c) => c.name);
   if (!inboundItemCols.includes('supplier_name')) {
     db.exec(`ALTER TABLE inbound_items ADD COLUMN supplier_name TEXT`);
@@ -211,6 +224,8 @@ function migratePhase2Tables(db) {
   const needed = [
     'products',
     'product_knowledge',
+    'material_knowledge',
+    'material_aliases',
     'boms',
     'bom_items',
     'work_orders',
@@ -256,6 +271,37 @@ CREATE TABLE IF NOT EXISTS product_knowledge (
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS material_knowledge (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  material_id INTEGER NOT NULL UNIQUE,
+  description TEXT,
+  datasheet_path TEXT,
+  alternate_parts TEXT,
+  notes TEXT,
+  applications TEXT,
+  pack_qty TEXT,
+  image_path TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS material_aliases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  alias_key TEXT NOT NULL UNIQUE,
+  bom_name TEXT,
+  bom_spec TEXT,
+  bom_brand TEXT,
+  bom_package TEXT,
+  material_id INTEGER NOT NULL,
+  material_code TEXT NOT NULL,
+  hit_count INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_material_aliases_spec ON material_aliases(bom_spec);
+CREATE INDEX IF NOT EXISTS idx_material_aliases_material ON material_aliases(material_id);
 
 CREATE TABLE IF NOT EXISTS boms (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

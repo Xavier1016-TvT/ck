@@ -2,14 +2,16 @@
  * 物料固定分类（一期写死）
  * code 存库；label / children 给前端展示
  *
- * 6 位编码：大类1位 + 子类1位 + 流水4位
- * 1P无源 2S半导体 3C连接器 4K开关保险丝 5B PCB 6A PCBA 7F 配件
+ * 新建编码（现行）：类别缩写-品牌-流水，如 IC-TI-000001 / CAP-SAMWHA-000001
+ * 历史 6 位：大类1位 + 子类1位 + 流水4位（PR0001…），导入对照仍可用
+ * P无源 S半导体 C连接器 K开关保险丝 B PCB A 成品PCBA M 半成品 F 配件
+ * 成品 PCBA：产品档案建档时自动生成同编码库存物料，贴回可入库
  */
 export const MATERIAL_CATEGORIES = [
   {
     code: 'passive',
     label: '无源元器件',
-    children: ['电阻', '电容', '电感', '晶振', '滤波器'],
+    children: ['电阻', '合金电阻', '排阻', '热敏电阻', '电容', '钽电容', '固态电容', '电感', '晶振', '滤波器'],
   },
   {
     code: 'semiconductor',
@@ -33,8 +35,13 @@ export const MATERIAL_CATEGORIES = [
   },
   {
     code: 'pcba',
-    label: 'PCBA',
+    label: '成品 PCBA',
     children: ['已贴片'],
+  },
+  {
+    code: 'mod',
+    label: '半成品',
+    children: ['MOD'],
   },
   {
     code: 'accessory',
@@ -53,13 +60,19 @@ export const CATEGORY_LETTER = {
   switch_fuse: 'K',
   pcb: 'B',
   pcba: 'A',
+  mod: 'M',
   accessory: 'F',
 };
 
 /** 子类字母（料号第2位），按「大类code + 子类名」 */
 export const SUBCATEGORY_LETTER = {
   'passive:电阻': 'R',
+  'passive:合金电阻': 'A',
+  'passive:排阻': 'B',
+  'passive:热敏电阻': 'N',
   'passive:电容': 'C',
+  'passive:钽电容': 'T',
+  'passive:固态电容': 'S',
   'passive:电感': 'L',
   'passive:晶振': 'X',
   'passive:滤波器': 'F',
@@ -79,8 +92,77 @@ export const SUBCATEGORY_LETTER = {
   'switch_fuse:自恢复保险丝 PTC': 'R',
   'pcb:裸板': '1',
   'pcba:已贴片': '1',
+  'mod:MOD': 'D',
   'accessory:电容器': 'C',
 };
+
+/**
+ * 新建编码用类别缩写（TYPE）：IC / CAP / RES …
+ * 键：大类code:子类名；无子类时用大类兜底 CATEGORY_TYPE_FALLBACK
+ */
+export const TYPE_CODE_ABBR = {
+  'passive:电阻': 'RES',
+  'passive:合金电阻': 'ARES',
+  'passive:排阻': 'NR',
+  'passive:热敏电阻': 'NTC',
+  'passive:电容': 'CAP',
+  'passive:钽电容': 'TCAP',
+  'passive:固态电容': 'SCAP',
+  'passive:电感': 'IND',
+  'passive:晶振': 'XTAL',
+  'passive:滤波器': 'FIL',
+  'semiconductor:二极管': 'DIO',
+  'semiconductor:三极管 BJT': 'BJT',
+  'semiconductor:MOS': 'MOS',
+  'semiconductor:IC': 'IC',
+  'semiconductor:传感器': 'SNS',
+  'connector:线对板针座': 'HDR',
+  'connector:USB连接器': 'USB',
+  'connector:排针': 'PIN',
+  'connector:排母': 'SOCK',
+  'connector:卡座': 'SLOT',
+  'switch_fuse:按键开关': 'SW',
+  'switch_fuse:拨动开关': 'TGL',
+  'switch_fuse:轻触开关': 'TACT',
+  'switch_fuse:自恢复保险丝 PTC': 'PTC',
+  'pcb:裸板': 'PCB',
+  'pcba:已贴片': 'PCBA',
+  'mod:MOD': 'MD',
+  'accessory:电容器': 'ACC',
+};
+
+/** 未选子类时的大类兜底缩写 */
+export const CATEGORY_TYPE_FALLBACK = {
+  passive: 'PASS',
+  semiconductor: 'SEMI',
+  connector: 'CONN',
+  switch_fuse: 'SWF',
+  pcb: 'PCB',
+  pcba: 'PCBA',
+  mod: 'MD',
+  accessory: 'ACC',
+};
+
+/** 解析类别缩写（优先子类） */
+export function resolveTypeCode(categoryCode, subcategory) {
+  const cat = resolveCategoryCode(categoryCode) || categoryCode;
+  const sub = subcategory != null && subcategory !== '' ? String(subcategory).trim() : '';
+  if (cat && sub) {
+    const hit = TYPE_CODE_ABBR[`${cat}:${sub}`];
+    if (hit) return hit;
+  }
+  return CATEGORY_TYPE_FALLBACK[cat] || null;
+}
+
+/** 品牌写入编码段：大写字母数字，最长 16 */
+export function normalizeBrandSlug(brand) {
+  const raw = String(brand || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '');
+  if (!raw) return '';
+  return raw.slice(0, 16);
+}
 
 export function isValidCategory(code) {
   return CATEGORY_CODE_SET.has(code);
@@ -94,7 +176,22 @@ export function isValidSubcategory(categoryCode, subcategory) {
   if (!subcategory) return true;
   const cat = MATERIAL_CATEGORIES.find((c) => c.code === categoryCode);
   if (!cat) return false;
-  return cat.children.includes(subcategory);
+  if (cat.children.includes(subcategory)) return true;
+  // 兼容旧子类名：半成品/模块 → MOD
+  if (categoryCode === 'mod' && ['半成品', '模块', 'mod'].includes(subcategory)) {
+    return true;
+  }
+  return false;
+}
+
+/** 子类规范化（旧名归并） */
+export function normalizeSubcategory(categoryCode, subcategory) {
+  if (subcategory == null || subcategory === '') return null;
+  const sub = String(subcategory).trim();
+  if (categoryCode === 'mod') {
+    if (['半成品', '模块', 'mod', 'MOD'].includes(sub)) return 'MOD';
+  }
+  return sub;
 }
 
 /** 导入时把中文大类名映射成 code */
@@ -114,6 +211,12 @@ export function resolveCategoryCode(raw) {
     开关保险丝: 'switch_fuse',
     PCB: 'pcb',
     PCBA: 'pcba',
+    '成品 PCBA': 'pcba',
+    成品: 'pcba',
+    MOD: 'mod',
+    'MOD 模块': 'mod',
+    模块: 'mod',
+    半成品: 'mod',
     配件: 'accessory',
   };
   if (aliases[text]) return aliases[text];

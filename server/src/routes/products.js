@@ -6,6 +6,15 @@ import * as productService from '../services/productService.js';
 const router = Router();
 router.use(authenticate);
 
+/** POST /api/products/suggest-code —— PCBA 编码 A10001… */
+router.post('/suggest-code', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, productService.suggestProductCode(req.body || {}));
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.get('/', (req, res, next) => {
   try {
     return ok(res, productService.listProducts(req.query));

@@ -502,12 +502,17 @@ export function closeWorkOrder(id, body = {}) {
   return getWorkOrder(id);
 }
 
-/** 将贴回未入库成品转入库（关联产品的 PCBA 物料） */
+/** 将贴回未入库成品转入库（需产品已关联物料） */
 export function stockShipment(workOrderId, shipmentId, userId) {
   const db = getDb();
   const wo = getOrderRow(workOrderId);
   if (!wo) throw new AppError('生产单不存在', 404);
-  if (!wo.material_id) throw new AppError('产品未关联 PCBA 物料，无法成品入库', 400);
+  if (!wo.material_id) {
+    throw new AppError(
+      '产品未关联库存物料，无法成品入库。请打开产品档案保存一次以自动生成成品库存编码',
+      400
+    );
+  }
   const ship = db
     .prepare('SELECT * FROM work_order_shipments WHERE id = ? AND work_order_id = ?')
     .get(Number(shipmentId), Number(workOrderId));
