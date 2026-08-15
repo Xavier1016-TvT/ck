@@ -59,13 +59,13 @@ function openCodeExistsModal({ code, material, input = {} }) {
             编码 <Text code>{code}</Text> 已被占用，编码是唯一 ID，不能重复新增。
           </Paragraph>
           <Paragraph type="secondary" style={{ marginBottom: 4 }}>
-            当前录入：型号 {input.spec || '-'}　品牌 {input.brand || '-'}　封装{' '}
-            {input.package || '-'}　名称 {input.materialName || '-'}
+            当前录入：型号 {input.spec || '-'}　品牌 {input.brand || '-'}　规格封装{' '}
+            {input.package || '-'}　子分类 {input.subcategory || input.materialName || '-'}
           </Paragraph>
           <Paragraph style={{ marginBottom: 0 }}>
             已有档案：编码 <Text strong>{material?.materialCode || code}</Text>
-            　名称 {material?.materialName || '-'}　型号 {material?.spec || '-'}　品牌{' '}
-            {material?.brand || '-'}　封装 {material?.package || '-'}
+            　子分类 {material?.subcategory || material?.materialName || '-'}　型号 {material?.spec || '-'}　品牌{' '}
+            {material?.brand || '-'}　规格封装 {material?.package || '-'}
           </Paragraph>
         </div>
       ),
@@ -113,7 +113,7 @@ function openDuplicateDetectModal({ matchLevel, duplicates = [], similar = [], i
     };
 
     const instance = Modal.confirm({
-      title: isStrong ? '强重复提醒：型号+品牌+封装一致' : '发现相似物料（型号相近等）',
+      title: isStrong ? '强重复提醒：型号+品牌+规格封装一致' : '发现相似物料（型号相近等）',
       width: 720,
       icon: null,
       closable: true,
@@ -122,12 +122,12 @@ function openDuplicateDetectModal({ matchLevel, duplicates = [], similar = [], i
         <div>
           <Paragraph type={isStrong ? 'danger' : 'warning'} style={{ marginBottom: 8 }}>
             {isStrong
-              ? '当前录入与已有档案在「型号 + 品牌 + 封装」上完全一致，建议使用已有编码，避免重复建档。'
+              ? '当前录入与已有档案在「型号 + 品牌 + 规格封装」上完全一致，建议使用已有编码，避免重复建档。'
               : '当前录入的型号与已有档案相近（如 TPS7A7002 / TPS7A7002A），请核对后选择。'}
           </Paragraph>
           <Paragraph type="secondary" style={{ marginBottom: 8 }}>
-            当前录入：型号 {input.spec || '-'}　品牌 {input.brand || '-'}　封装{' '}
-            {input.package || '-'}　名称 {input.materialName || '-'}
+            当前录入：型号 {input.spec || '-'}　品牌 {input.brand || '-'}　规格封装{' '}
+            {input.package || '-'}　子分类 {input.subcategory || input.materialName || '-'}
             {input.remark ? `　备注 ${input.remark}` : ''}
           </Paragraph>
           <Table
@@ -145,10 +145,10 @@ function openDuplicateDetectModal({ matchLevel, duplicates = [], similar = [], i
             }}
             columns={[
               { title: '已有编码', dataIndex: 'materialCode', width: 110 },
-              { title: '名称', dataIndex: 'materialName', width: 100, ellipsis: true },
+              { title: '子分类', dataIndex: 'subcategory', width: 100, ellipsis: true, render: (v, r) => v || r.materialName || '-' },
               { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
               { title: '品牌', dataIndex: 'brand', width: 90, ellipsis: true, render: (v) => v || '-' },
-              { title: '封装', dataIndex: 'package', width: 90, ellipsis: true, render: (v) => v || '-' },
+              { title: '规格封装', dataIndex: 'package', width: 100, ellipsis: true, render: (v) => v || '-' },
               { title: '原因', dataIndex: 'matchReason', width: 140, ellipsis: true },
             ]}
           />
@@ -219,14 +219,13 @@ function mapImportRow(row) {
   const category =
     pick(r, ['大类代码', '分类代码', 'category']) || pick(r, ['大类', '分类']);
 
-  // 界面：型号=spec，封装=package
-  // 对照表常用「规格型号」；有的表用「型号」
-  // 旧表习惯：「规格」=封装（见 convert_material_codes.py）
+  // 界面：型号=spec，规格封装=package；名称取消，跟子分类
+  // 旧表习惯：「规格」=规格封装
   return {
     materialCode: pick(r, ['新料号', '编码', '料号', 'materialCode']),
-    materialName: pick(r, ['物料名称', '名称', 'materialName']),
+    materialName: pick(r, ['子分类', '子类', '物料名称', '名称', 'materialName', 'subcategory']),
     spec: pick(r, ['规格型号', '型号', 'spec', 'model']),
-    package: pick(r, ['封装', '规格', 'package']),
+    package: pick(r, ['规格封装', '封装', '规格', 'package']),
     category,
     subcategory: pick(r, ['子类', '子分类', 'subcategory']) || undefined,
     brand: pick(r, ['品牌', '厂家', 'brand']) || undefined,
@@ -340,7 +339,6 @@ export default function MaterialListPage() {
     setEditing(record);
     form.setFieldsValue({
       materialCode: record.materialCode,
-      materialName: record.materialName,
       spec: record.spec,
       package: record.package,
       category: record.category,
@@ -399,18 +397,23 @@ export default function MaterialListPage() {
     const values = await form.validateFields();
     setSubmitting(true);
     try {
-      const save = (forceConfirm = false) =>
-        editing
-          ? updateMaterial(editing.id, { ...values, forceConfirm })
-          : createMaterial({ ...values, forceConfirm });
-
       const inputSnap = {
-        materialName: values.materialName,
+        materialName: values.subcategory,
+        subcategory: values.subcategory,
         spec: values.spec,
         brand: values.brand,
         package: values.package,
         remark: values.remark,
       };
+
+      const payload = {
+        ...values,
+        materialName: values.subcategory,
+      };
+      const save = (forceConfirm = false) =>
+        editing
+          ? updateMaterial(editing.id, { ...payload, forceConfirm })
+          : createMaterial({ ...payload, forceConfirm });
 
       // 校验1：编码是否已存在
       try {
@@ -532,11 +535,12 @@ export default function MaterialListPage() {
         .map((item) => ({
           ...item,
           category: categoryLabelToCode[item.category] || item.category,
+          materialName: item.subcategory || item.materialName,
         }))
-        .filter((item) => item.materialCode && item.materialName && item.category);
+        .filter((item) => item.materialCode && item.category && (item.subcategory || item.materialName));
 
       if (!items.length) {
-        message.error('未识别到有效行，请确认表头含：新料号/编码、物料名称/名称、大类代码/分类');
+        message.error('未识别到有效行，请确认表头含：编码、分类、子分类、型号、规格封装');
         return false;
       }
 
@@ -561,7 +565,7 @@ export default function MaterialListPage() {
           })
           .join('；');
         Modal.warning({
-          title: `有 ${similarCount} 条导入物料名称/型号与已有档案类似`,
+          title: `有 ${similarCount} 条导入物料型号与已有档案类似`,
           width: 560,
           content: (
             <div>
@@ -570,7 +574,7 @@ export default function MaterialListPage() {
                 {similarCount > 5 ? ' …' : ''}
               </Paragraph>
               <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                完全相同（名称+型号+封装）的会直接失败拦截，不会入库。
+                完全相同（型号+品牌+规格封装）的会直接失败拦截，不会入库。
               </Paragraph>
             </div>
           ),
@@ -597,9 +601,8 @@ export default function MaterialListPage() {
         </Button>
       ),
     },
-    { title: '名称', dataIndex: 'materialName', width: 120, ellipsis: true },
     { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
-    { title: '封装', dataIndex: 'package', width: 100, ellipsis: true },
+    { title: '规格封装', dataIndex: 'package', width: 110, ellipsis: true },
     { title: '分类', dataIndex: 'categoryLabel', width: 110 },
     {
       title: '子分类',
@@ -697,7 +700,7 @@ export default function MaterialListPage() {
       <Space wrap style={{ marginBottom: 12 }}>
         <Input
           allowClear
-          placeholder="搜索编码 / 名称 / 型号 / 封装"
+          placeholder="搜索编码 / 型号 / 规格封装 / 子分类"
           style={{ width: 320 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
@@ -739,7 +742,7 @@ export default function MaterialListPage() {
       <div style={{ marginBottom: 12 }}>
         <Text type="secondary">
           新建编码建议：类别-品牌-流水（如 IC-TI-000001）。导入仍支持对照表旧 6 位号。
-          已存在编码会跳过/拦截；型号+品牌+封装相同或型号相近会弹窗核对。
+          已存在编码会跳过/拦截；型号+品牌+规格封装相同或型号相近会弹窗核对。
         </Text>
       </div>
 
@@ -794,8 +797,8 @@ export default function MaterialListPage() {
       >
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-            必填：编码、名称、型号、封装、子分类。半成品/MOD 建议码如 MD0001；其它类可为类别-品牌-流水（如
-            IC-TI-000001）。
+            必填：编码、型号、规格封装、子分类。名称已取消（与子分类相同）。半成品/MOD 建议码如
+            MD0001；其它类可为类别-品牌-流水（如 IC-TI-000001）。
           </Text>
 
           <Space size="middle" style={{ display: 'flex' }} align="start">
@@ -833,14 +836,6 @@ export default function MaterialListPage() {
           </Form.Item>
 
           <Form.Item
-            name="materialName"
-            label="名称"
-            rules={[{ required: true, message: '请输入名称' }]}
-          >
-            <Input placeholder="如：贴片电阻 / LDO" />
-          </Form.Item>
-
-          <Form.Item
             name="spec"
             label="型号"
             rules={[{ required: true, message: '请输入型号' }]}
@@ -850,8 +845,8 @@ export default function MaterialListPage() {
 
           <Form.Item
             name="package"
-            label="封装"
-            rules={[{ required: true, message: '请输入封装' }]}
+            label="规格封装"
+            rules={[{ required: true, message: '请输入规格封装' }]}
           >
             <Input placeholder="如：0402 / SOT-23" />
           </Form.Item>

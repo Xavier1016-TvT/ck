@@ -175,9 +175,15 @@ export default function InventoryPage() {
 
   const columns = [
     { title: '编码', dataIndex: 'materialCode', width: 100 },
-    { title: '名称', dataIndex: 'materialName', width: 120, ellipsis: true },
+    {
+      title: '子分类',
+      dataIndex: 'subcategory',
+      width: 110,
+      ellipsis: true,
+      render: (v, r) => v || r.materialName || '-',
+    },
     { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
-    { title: '封装', dataIndex: 'package', width: 100, ellipsis: true },
+    { title: '规格封装', dataIndex: 'package', width: 110, ellipsis: true },
     { title: '分类', dataIndex: 'categoryLabel', width: 110 },
     {
       title: '当前库存',
@@ -284,7 +290,7 @@ export default function InventoryPage() {
       <Space wrap style={{ marginBottom: 8 }} align="center">
         <Input
           allowClear
-          placeholder="搜索编码 / 名称 / 规格 / 封装"
+          placeholder="搜索编码 / 型号 / 规格封装 / 子分类"
           style={{ width: 280 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}

@@ -45,6 +45,41 @@ function findByCode(code) {
     .get(c);
 }
 
+/** Footprint（R_0402_1005Metric）与库封装（0402）宽松比较 */
+function packageLooseEqual(bomPkg, matPkg) {
+  const a = normText(bomPkg);
+  const b = normText(matPkg);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.includes(b) || b.includes(a)) return true;
+  const tokenRe = /(0201|0402|0603|0805|1206|1210|1812|2512|sot[\w.-]*|qfn[\w.-]*|sop[\w.-]*|soic[\w.-]*|tqfp[\w.-]*|bga[\w.-]*)/i;
+  const ta = a.match(tokenRe)?.[1]?.toLowerCase();
+  const tb = b.match(tokenRe)?.[1]?.toLowerCase();
+  return Boolean(ta && tb && ta === tb);
+}
+
+function autoHit(base, m, matchReason) {
+  return {
+    ...base,
+    status: 'auto',
+    matchReason,
+    candidates: [m],
+    selectedMaterialId: m.id,
+    selectedMaterialCode: m.materialCode,
+  };
+}
+
+function multiHit(base, hits, matchReason) {
+  return {
+    ...base,
+    status: 'multiple',
+    matchReason,
+    candidates: hits.slice(0, 20).map(briefMat),
+    selectedMaterialId: null,
+    selectedMaterialCode: null,
+  };
+}
+
 function findAliasHits({ bomName, bomSpec, bomBrand, bomPackage }) {
   const db = getDb();
   const key = buildAliasKey({ bomName, bomSpec, bomBrand, bomPackage });
@@ -102,7 +137,8 @@ function findAliasHits({ bomName, bomSpec, bomBrand, bomPackage }) {
 
 /**
  * 单行匹配
- * 0 料号精确 → 1 型号+品牌 → 2 型号+封装 → 3 别名
+ * 0 料号（含 Comment 里写的编码）→ 1 型号+品牌 → 2 型号+规格（含 Footprint 宽松）
+ * → 3 型号唯一 → 4 别名 → 5 型号多个候选
  */
 function matchOneLine(raw, allMats, idx) {
   const lineNo = Number(raw.lineNo) || idx + 1;
@@ -138,95 +174,53 @@ function matchOneLine(raw, allMats, idx) {
     };
   }
 
-  // 0. 料号精确
-  if (materialCodeIn) {
-    const hit = findByCode(materialCodeIn);
+  // 0. 料号精确（料号列；或 Comment/型号 实际写的是仓库编码如 PR0651）
+  const codeTries = [materialCodeIn, bomSpec, bomName].filter(Boolean);
+  for (const code of codeTries) {
+    const hit = findByCode(code);
     if (hit) {
-      const m = briefMat(hit);
-      return {
-        ...base,
-        status: 'auto',
-        matchReason: '料号精确匹配',
-        candidates: [m],
-        selectedMaterialId: m.id,
-        selectedMaterialCode: m.materialCode,
-      };
+      return autoHit(base, briefMat(hit), code === materialCodeIn ? '料号精确匹配' : '料号匹配（来自型号/名称列）');
     }
   }
 
-  const specN = normText(bomSpec);
+  const specN = normText(bomSpec) || normText(bomName);
   const brandN = normText(bomBrand);
   const pkgN = normText(bomPackage);
 
-  // 1. 型号 + 品牌
+  // 1. 型号 + 品牌（库内品牌多为空时，这一步通常跳过）
   if (specN && brandN) {
     const hits = allMats.filter(
       (m) => normText(m.spec) === specN && normText(m.manufacturer) === brandN
     );
-    if (hits.length === 1) {
-      const m = briefMat(hits[0]);
-      return {
-        ...base,
-        status: 'auto',
-        matchReason: '型号+品牌',
-        candidates: [m],
-        selectedMaterialId: m.id,
-        selectedMaterialCode: m.materialCode,
-      };
-    }
-    if (hits.length > 1) {
-      return {
-        ...base,
-        status: 'multiple',
-        matchReason: '型号+品牌（多个候选）',
-        candidates: hits.slice(0, 20).map(briefMat),
-        selectedMaterialId: null,
-        selectedMaterialCode: null,
-      };
-    }
+    if (hits.length === 1) return autoHit(base, briefMat(hits[0]), '型号+品牌');
+    if (hits.length > 1) return multiHit(base, hits, '型号+品牌（多个候选）');
   }
 
-  // 2. 型号 + 封装
+  // 2. 型号 + 规格（物料档案封装；精确）
   if (specN && pkgN) {
     const hits = allMats.filter(
       (m) => normText(m.spec) === specN && normText(m.package) === pkgN
     );
-    if (hits.length === 1) {
-      const m = briefMat(hits[0]);
-      return {
-        ...base,
-        status: 'auto',
-        matchReason: '型号+封装',
-        candidates: [m],
-        selectedMaterialId: m.id,
-        selectedMaterialCode: m.materialCode,
-      };
-    }
-    if (hits.length > 1) {
-      return {
-        ...base,
-        status: 'multiple',
-        matchReason: '型号+封装（多个候选）',
-        candidates: hits.slice(0, 20).map(briefMat),
-        selectedMaterialId: null,
-        selectedMaterialCode: null,
-      };
-    }
+    if (hits.length === 1) return autoHit(base, briefMat(hits[0]), '型号+规格');
+    if (hits.length > 1) return multiHit(base, hits, '型号+规格（多个候选）');
+
+    // 2b. Footprint 宽松：R_0402_xxx ↔ 0402
+    const loose = allMats.filter(
+      (m) => normText(m.spec) === specN && packageLooseEqual(bomPackage, m.package)
+    );
+    if (loose.length === 1) return autoHit(base, briefMat(loose[0]), '型号+规格（Footprint宽松）');
+    if (loose.length > 1) return multiHit(base, loose, '型号+规格（多个候选）');
   }
 
-  // 3. 别名
-  const aliasHits = findAliasHits({ bomName, bomSpec, bomBrand, bomPackage });
-  if (aliasHits.length === 1) {
-    const m = aliasHits[0];
-    return {
-      ...base,
-      status: 'auto',
-      matchReason: '别名匹配',
-      candidates: [m],
-      selectedMaterialId: m.id,
-      selectedMaterialCode: m.materialCode,
-    };
+  // 3. 型号唯一（无品牌/规格对不上时，型号在库中仅 1 条则自动选）
+  if (specN) {
+    const bySpec = allMats.filter((m) => normText(m.spec) === specN);
+    if (bySpec.length === 1) return autoHit(base, briefMat(bySpec[0]), '型号唯一匹配');
   }
+
+  // 4. 别名
+  const aliasHits = findAliasHits({ bomName, bomSpec, bomBrand, bomPackage });
+  if (aliasHits.length === 1) return autoHit(base, aliasHits[0], '别名匹配');
   if (aliasHits.length > 1) {
     return {
       ...base,
@@ -236,6 +230,12 @@ function matchOneLine(raw, allMats, idx) {
       selectedMaterialId: null,
       selectedMaterialCode: null,
     };
+  }
+
+  // 5. 型号多个：给候选让人选
+  if (specN) {
+    const bySpec = allMats.filter((m) => normText(m.spec) === specN);
+    if (bySpec.length > 1) return multiHit(base, bySpec, '型号多个候选（请选规格）');
   }
 
   return {

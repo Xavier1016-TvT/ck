@@ -174,6 +174,10 @@ function normalizePayload(body, { partial = false } = {}) {
       (body.category != null ? resolveCategoryCode(body.category) : null);
     data.subcategory = rawSub ? normalizeSubcategory(catForSub, rawSub) || rawSub : null;
   }
+  // 名称不再单独录入：有子分类时名称跟子分类走
+  if (data.subcategory && (!data.material_name || body.materialName === undefined || body.materialName === '')) {
+    data.material_name = data.subcategory;
+  }
   // 品牌：兼容 brand / manufacturer
   if (!partial || body.brand !== undefined || body.manufacturer !== undefined) {
     const brand = body.brand !== undefined ? body.brand : body.manufacturer;
@@ -198,10 +202,14 @@ function validateMaterialData(data, { requireAll = true } = {}) {
     if (!data.material_code) throw new AppError('编码不能为空', 400);
     if (data.material_code.length > 80) throw new AppError('编码过长', 400);
   }
-  if (requireAll || data.material_name !== undefined) {
-    if (!data.material_name) throw new AppError('名称不能为空', 400);
+  // 名称已取消录入：与子分类一致，空则用子分类回填
+  if (!data.material_name && data.subcategory) {
+    data.material_name = String(data.subcategory).trim();
   }
-  // 必填：编码、名称、型号(spec)、封装、子分类（分类用于选子类，一并校验）
+  if (requireAll || data.material_name !== undefined) {
+    if (!data.material_name) throw new AppError('子分类不能为空', 400);
+  }
+  // 必填：编码、型号(spec)、规格封装、子分类
   if (requireAll || data.spec !== undefined) {
     if (requireAll && (!data.spec || !String(data.spec).trim())) {
       throw new AppError('型号不能为空', 400);
@@ -209,7 +217,7 @@ function validateMaterialData(data, { requireAll = true } = {}) {
   }
   if (requireAll || data.package !== undefined) {
     if (requireAll && (!data.package || !String(data.package).trim())) {
-      throw new AppError('封装不能为空', 400);
+      throw new AppError('规格封装不能为空', 400);
     }
   }
   if (requireAll || data.category !== undefined) {

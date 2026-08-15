@@ -93,11 +93,11 @@ export default function BomDetailPage() {
         pagination={false}
         columns={[
           { title: '行', dataIndex: 'lineNo', width: 60 },
-          { title: '料号', dataIndex: 'materialCode', width: 140 },
-          { title: '名称', dataIndex: 'materialName' },
-          { title: '规格', dataIndex: 'spec' },
+          { title: '编码', dataIndex: 'materialCode', width: 140 },
+          { title: '型号', dataIndex: 'spec', width: 180, ellipsis: true },
+          { title: '规格', dataIndex: 'package', width: 140, ellipsis: true },
           { title: '用量', dataIndex: 'quantity', width: 80 },
-          { title: '位号', dataIndex: 'designator' },
+          { title: '位号', dataIndex: 'designator', ellipsis: true },
           {
             title: '匹配',
             dataIndex: 'matchStatus',

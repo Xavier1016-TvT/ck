@@ -17,12 +17,76 @@ import { PlusOutlined, ReloadOutlined, SearchOutlined, UploadOutlined } from '@a
 import * as XLSX from 'xlsx';
 import { useNavigate } from 'react-router-dom';
 import { createBom, deleteBom, fetchBoms, previewBomMatch } from '../../api/boms';
-import { createMaterial, suggestMaterialCode } from '../../api/materials';
+import { createMaterial, fetchMaterials, suggestMaterialCode } from '../../api/materials';
 import { fetchCategories } from '../../api/meta';
 import { fetchProducts } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
+
+/** 操作列：按编码/型号/名称搜索物料并手动对料 */
+function MaterialSearchSelect({ value, label, onSelect, placeholder = '搜索编码/型号对料' }) {
+  const [options, setOptions] = useState([]);
+  const [fetching, setFetching] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  async function doSearch(keyword) {
+    const q = String(keyword || '').trim();
+    if (!q) {
+      setOptions([]);
+      return;
+    }
+    setFetching(true);
+    try {
+      const data = await fetchMaterials({ q, pageSize: 40 });
+      const list = data?.list || [];
+      setOptions(
+        list.map((m) => ({
+          value: m.id,
+          label: `${m.materialCode}｜${m.spec || '-'}｜${m.package || '-'}`,
+          material: m,
+        }))
+      );
+    } catch {
+      setOptions([]);
+    } finally {
+      setFetching(false);
+    }
+  }
+
+  const mergedOptions =
+    value && label && !options.some((o) => o.value === value)
+      ? [{ value, label }, ...options]
+      : options;
+
+  return (
+    <Select
+      showSearch
+      allowClear
+      filterOption={false}
+      placeholder={placeholder}
+      style={{ width: 220 }}
+      value={value || undefined}
+      options={mergedOptions}
+      notFoundContent={fetching ? '搜索中…' : '输入关键字搜索物料库'}
+      onSearch={(kw) => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => doSearch(kw), 280);
+      }}
+      onChange={(id, opt) => {
+        if (!id) return;
+        const mat = opt?.material || { id, materialCode: String(opt?.label || '').split('｜')[0] };
+        onSelect?.(mat);
+      }}
+    />
+  );
+}
 
 function pick(row, keys) {
   for (const key of keys) {
@@ -68,20 +132,20 @@ function parseQuantity(raw) {
 }
 
 const HEADER_HINTS = [
-  'quantity',
-  'qty',
   '用量',
   '数量',
-  'comment',
-  'designator',
-  'footprint',
-  '型号',
-  '规格型号',
+  'quantity',
+  'qty',
+  '编码',
   '料号',
-  '位号',
+  '物料编码',
+  '型号',
+  '规格',
   '封装',
-  '物料名称',
-  'manufacturerpartnumber',
+  '位号',
+  'designator',
+  'comment',
+  'footprint',
   'partnumber',
 ];
 
@@ -92,8 +156,8 @@ function cellText(v) {
 }
 
 /**
- * 自动找表头行（支持第 1 行是文件名/标题，第 2 行才是 Quantity/Comment…）
- * @returns {{ headerRowIndex: number, rows: object[] }}
+ * 自动找表头行（支持第 1 行是文件名/标题，第 2 行才是表头）
+ * 标准表头：编码 / 型号 / 规格 / 用量 / 位号
  */
 function readBomSheetRows(sheet) {
   const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false });
@@ -133,7 +197,13 @@ function readBomSheetRows(sheet) {
   return { headerRowIndex, rows, headerScore: bestScore };
 }
 
-/** 解析 BOM：料号可选；型号/品牌/封装/名称用于匹配；用量必填 */
+/**
+ * 解析 BOM 明细
+ * 表头约定：编码、型号、规格、用量、位号
+ * - 型号 = 物料档案「型号」(spec)
+ * - 规格 = 物料档案「封装」(package)
+ * 兼容旧 Altium：Comment→型号，Footprint→规格
+ */
 function parseBomItems(rows) {
   return rows
     .map((raw, idx) => {
@@ -142,58 +212,50 @@ function parseBomItems(rows) {
         pickLoose(r, ['用量', '数量', 'Qty', 'Quantity', 'quantity', 'Qty.'])
       );
       if (!(quantity > 0)) return null;
+
       const materialCode = pickLoose(r, [
-        '新料号',
-        '料号',
         '编码',
+        '料号',
+        '新料号',
         '物料编码',
         'materialCode',
         'PartNumber',
+        'Manufacturer Part Number',
         'ManufacturerPartNumber',
         'ManufacturerPartNumber1',
       ]);
-      const spec = pickLoose(r, [
-        '规格型号',
+
+      // 型号（对应物料档案 spec）——不要把「规格」读进来
+      const model = pickLoose(r, [
         '型号',
+        '规格型号',
         '料号型号',
-        '规格',
         'Comment',
         'Value',
-        'spec',
-        'model',
         'MPN',
+        'model',
         'Part',
       ]);
-      const materialName = pickLoose(r, [
-        '物料名称',
-        '名称',
-        '器件名称',
-        'Description',
-        'Desc',
-        'materialName',
-      ]);
-      const brand = pickLoose(r, [
-        '品牌',
-        '厂家',
-        '制造商',
-        'Manufacturer',
-        'brand',
-        '厂商',
-      ]);
-      const pkg = pickLoose(r, ['封装', 'package', 'Footprint', 'Package', '封装形式']);
-      // Comment/型号 与 名称 可能重复，优先作型号
-      const finalSpec = spec || materialName || undefined;
-      const finalName = materialName || spec || undefined;
-      if (!materialCode && !finalSpec && !finalName) return null;
+
+      // 规格（对应物料档案 封装/package）。「规格」用精确列名，避免误吃「规格型号」
+      const pkg =
+        pick(r, ['规格', '封装', '封装形式', 'Footprint', 'Package', 'package']) ||
+        pickLoose(r, ['Footprint', 'Package', '封装形式', '封装']);
+
+      const brand = pickLoose(r, ['品牌', '厂家', '制造商', 'Manufacturer', 'brand', '厂商']);
+      const designator = pickLoose(r, ['位号', 'Designator', 'designator', 'RefDes']);
+
+      if (!materialCode && !model && !pkg) return null;
+
       return {
         lineNo: idx + 1,
         materialCode: materialCode || undefined,
-        materialName: finalName || undefined,
-        spec: finalSpec || undefined,
-        brand: brand || undefined,
+        // 后端匹配字段：spec=型号，package=规格(封装)
+        spec: model || undefined,
         package: pkg || undefined,
+        brand: brand || undefined,
         quantity,
-        designator: pickLoose(r, ['位号', 'Designator', 'designator', 'RefDes']) || undefined,
+        designator: designator || undefined,
         remark: pickLoose(r, ['备注', 'remark', 'Note']) || undefined,
       };
     })
@@ -295,7 +357,7 @@ export default function BomListPage() {
         setParsed((p) => ({ ...p, items: [], fileName: file.name, base64: '' }));
         setFileList([]);
         message.error(
-          `未解析到有效明细（表头识别在第 ${headerRowIndex + 1} 行，命中 ${headerScore} 个字段）。请确认有 Quantity/用量 与 Comment/型号。当前表头：${
+          `未解析到有效明细（表头识别在第 ${headerRowIndex + 1} 行，命中 ${headerScore} 个字段）。请确认表头含：编码、型号、规格、用量、位号。当前表头：${
             headers.slice(0, 12).join('、') || '（空）'
           }`
         );
@@ -367,6 +429,7 @@ export default function BomListPage() {
               selectedMaterialId: material.id,
               selectedMaterialCode: material.materialCode,
               uiStatus: 'resolved',
+              matchReason: l.selectedMaterialId === material.id ? l.matchReason : '手动对料',
             }
           : l
       )
@@ -377,7 +440,7 @@ export default function BomListPage() {
     setCreateLineKey(line.key);
     createForm.resetFields();
     createForm.setFieldsValue({
-      materialName: line.bomName || '未命名物料',
+      materialName: 'IC',
       spec: line.bomSpec || '',
       brand: line.bomBrand || '',
       package: line.bomPackage || 'TBD',
@@ -402,6 +465,7 @@ export default function BomListPage() {
       }
       const created = await createMaterial({
         ...values,
+        materialName: values.subcategory,
         materialCode,
         forceConfirm: true,
       });
@@ -651,8 +715,8 @@ export default function BomListPage() {
             )}
           </Form.Item>
           <Text type="secondary">
-            表头不必在第 1 行：若第 1 行是文件名，第 2 行是 Quantity / Comment / Footprint /
-            Designator 也可自动识别。需含用量与型号（Comment）类字段。
+            标准表头：编码、型号、规格、用量、位号。其中「型号」对应物料档案型号，「规格」对应物料档案封装。
+            也兼容 Altium（Comment→型号，Footprint→规格）。
           </Text>
         </Form>
       </Modal>
@@ -661,7 +725,9 @@ export default function BomListPage() {
         title="导入 BOM — 匹配结果确认"
         open={matchOpen}
         onCancel={() => setMatchOpen(false)}
-        width={1100}
+        width="92vw"
+        style={{ top: 24 }}
+        styles={{ body: { maxHeight: 'calc(100vh - 180px)', overflow: 'hidden' } }}
         destroyOnHidden
         footer={[
           <Button key="back" onClick={() => setMatchOpen(false)}>
@@ -684,25 +750,46 @@ export default function BomListPage() {
             <Tag color="green">自动匹配 {matchSummary.auto}</Tag>
             <Tag color="orange">多个候选 {matchSummary.multiple}</Tag>
             <Tag color="red">未找到 {matchSummary.notFound}</Tag>
-            <Text type="secondary">自动匹配直接采用；多候选请选择；未找到请新建编码。</Text>
+            <Text type="secondary">
+              以编码 / 型号 / 规格对料；可搜索物料库手动选定，或新建编码。
+            </Text>
           </Space>
         ) : null}
         <Table
           size="small"
           rowKey="key"
-          scroll={{ y: 420, x: 1000 }}
+          scroll={{ y: 'calc(100vh - 320px)', x: 1280 }}
           dataSource={matchLines}
           pagination={false}
           columns={[
             { title: '行', dataIndex: 'lineNo', width: 50 },
             {
-              title: 'BOM 型号/名称',
-              width: 160,
-              render: (_, r) => r.bomSpec || r.bomName || r.materialCodeIn || '-',
+              title: '编码',
+              width: 120,
+              ellipsis: true,
+              render: (_, r) => r.materialCodeIn || r.selectedMaterialCode || '-',
             },
-            { title: '品牌', dataIndex: 'bomBrand', width: 90, render: (v) => v || '-' },
-            { title: '封装', dataIndex: 'bomPackage', width: 90, render: (v) => v || '-' },
+            {
+              title: '型号',
+              width: 160,
+              ellipsis: true,
+              render: (_, r) => r.bomSpec || '-',
+            },
+            {
+              title: '规格',
+              dataIndex: 'bomPackage',
+              width: 120,
+              ellipsis: true,
+              render: (v) => v || '-',
+            },
             { title: '用量', dataIndex: 'quantity', width: 70 },
+            {
+              title: '位号',
+              dataIndex: 'designator',
+              width: 140,
+              ellipsis: true,
+              render: (v) => v || '-',
+            },
             {
               title: '状态',
               width: 100,
@@ -711,48 +798,56 @@ export default function BomListPage() {
             {
               title: '匹配原因',
               dataIndex: 'matchReason',
-              width: 130,
+              width: 140,
               ellipsis: true,
             },
             {
               title: '系统编码',
-              width: 140,
+              width: 120,
               render: (_, r) => r.selectedMaterialCode || '-',
             },
             {
               title: '操作',
-              width: 220,
+              width: 340,
               fixed: 'right',
-              render: (_, r) => {
-                if (r.status === 'auto' && r.selectedMaterialId) {
-                  return <Text type="secondary">已自动采用</Text>;
-                }
-                if (r.status === 'multiple' || (r.candidates || []).length > 1) {
-                  return (
+              render: (_, r) => (
+                <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                  {(r.status === 'multiple' || (r.candidates || []).length > 1) && (
                     <Select
-                      style={{ width: 200 }}
-                      placeholder="选择候选"
-                      value={r.selectedMaterialId || undefined}
+                      style={{ width: '100%', maxWidth: 320 }}
+                      placeholder="从候选中选择"
+                      value={
+                        (r.candidates || []).some((c) => c.id === r.selectedMaterialId)
+                          ? r.selectedMaterialId
+                          : undefined
+                      }
                       options={(r.candidates || []).map((c) => ({
                         value: c.id,
-                        label: `${c.materialCode}｜${c.spec || '-'}｜${c.brand || '-'}`,
+                        label: `${c.materialCode}｜${c.spec || '-'}｜${c.package || '-'}`,
                       }))}
                       onChange={(id) => {
                         const c = (r.candidates || []).find((x) => x.id === id);
                         if (c) selectCandidate(r.key, c);
                       }}
                     />
-                  );
-                }
-                if (!r.selectedMaterialId) {
-                  return (
-                    <Button type="link" size="small" onClick={() => openCreateForLine(r)}>
+                  )}
+                  <MaterialSearchSelect
+                    value={r.selectedMaterialId}
+                    label={
+                      r.selectedMaterialCode
+                        ? `${r.selectedMaterialCode}｜${r.bomSpec || '-'}｜${r.bomPackage || '-'}`
+                        : undefined
+                    }
+                    placeholder="手动搜索对料（编码/型号/规格）"
+                    onSelect={(mat) => selectCandidate(r.key, mat)}
+                  />
+                  {!r.selectedMaterialId ? (
+                    <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openCreateForLine(r)}>
                       创建新物料编码
                     </Button>
-                  );
-                }
-                return <Text type="success">{r.selectedMaterialCode}</Text>;
-              },
+                  ) : null}
+                </Space>
+              ),
             },
           ]}
         />
@@ -783,14 +878,14 @@ export default function BomListPage() {
           <Form.Item name="brand" label="品牌" rules={[{ required: true, message: '生成编码需要品牌' }]}>
             <Input />
           </Form.Item>
-          <Form.Item name="materialName" label="名称" rules={[{ required: true }]}>
+          <Form.Item name="materialName" label="名称" hidden>
             <Input />
           </Form.Item>
           <Form.Item name="spec" label="型号" rules={[{ required: true }]}>
-            <Input />
+            <Input placeholder="对应 BOM「型号」" />
           </Form.Item>
-          <Form.Item name="package" label="封装" rules={[{ required: true }]}>
-            <Input />
+          <Form.Item name="package" label="规格封装" rules={[{ required: true }]}>
+            <Input placeholder="对应 BOM「规格」" />
           </Form.Item>
           <Form.Item name="materialCode" label="编码（可空，空则自动生成）">
             <Input placeholder="留空则自动生成" />

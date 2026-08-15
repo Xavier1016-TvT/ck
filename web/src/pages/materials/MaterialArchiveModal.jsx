@@ -197,9 +197,8 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
             title="基本情况"
           >
             <Descriptions.Item label="编码">{material.materialCode}</Descriptions.Item>
-            <Descriptions.Item label="名称">{material.materialName}</Descriptions.Item>
             <Descriptions.Item label="型号">{material.spec || '-'}</Descriptions.Item>
-            <Descriptions.Item label="封装">{material.package || '-'}</Descriptions.Item>
+            <Descriptions.Item label="规格封装">{material.package || '-'}</Descriptions.Item>
             <Descriptions.Item label="品牌">{material.brand || '-'}</Descriptions.Item>
             <Descriptions.Item label="分类">
               {material.categoryLabel || material.category || '-'}
