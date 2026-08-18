@@ -64,14 +64,14 @@ export default function HomePage() {
               </Button>
             }
           >
-            查当前库存，快捷出入库
+            查当前库存、库存流水，快捷出入库
           </Card>
         </Col>
         <Col xs={24} md={8}>
           <Card
             title="待入库"
             extra={
-              <Button type="link" onClick={() => navigate('/pending-stock')}>
+              <Button type="link" onClick={() => navigate('/pending-stock/purchase')}>
                 进入
               </Button>
             }
@@ -81,14 +81,14 @@ export default function HomePage() {
         </Col>
         <Col xs={24} md={8}>
           <Card
-            title="库存流水"
+            title="出入库单"
             extra={
-              <Button type="link" onClick={() => navigate('/stock-transactions')}>
+              <Button type="link" onClick={() => navigate('/inbounds')}>
                 进入
               </Button>
             }
           >
-            追溯每一笔入出库与盘点调整
+            入库单、出库单、盘点调整
           </Card>
         </Col>
       </Row>

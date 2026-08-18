@@ -67,7 +67,8 @@ export default function App() {
                   <Route path="/kits" element={<KitListPage />} />
                   <Route path="/kits/:id" element={<KitDetailPage />} />
                   <Route path="/inventory" element={<InventoryPage />} />
-                  <Route path="/pending-stock" element={<PendingStockPage />} />
+                  <Route path="/pending-stock" element={<Navigate to="/pending-stock/purchase" replace />} />
+                  <Route path="/pending-stock/:type" element={<PendingStockPage />} />
                   <Route path="/inbounds" element={<InboundListPage />} />
                   <Route path="/inbounds/:id" element={<InboundEditPage />} />
                   <Route path="/outbounds" element={<OutboundListPage />} />

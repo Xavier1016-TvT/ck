@@ -22,10 +22,12 @@ import {
   createProduct,
   deleteProduct,
   fetchProducts,
+  suggestPcbMaterial,
   suggestProductCode,
   updateProduct,
 } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
+import MaterialSelect from '../../components/MaterialSelect';
 
 const { Title, Text } = Typography;
 
@@ -117,8 +119,8 @@ export default function ProductListPage() {
         产品档案
       </Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        产品（PCBA）建档后自动生成同编码库存物料，贴装回来可按该编码入库。编码：A1 + 4
-        位流水（如 A10001）。
+        产品（贴好的成品）关联同名或相近的 PCB 空板。锁单时按 BOM 零件 + 这块空板匹配库存。
+        成品 PCBA 库存编码与产品编码相同，用于贴回入库。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
@@ -167,7 +169,8 @@ export default function ProductListPage() {
           { title: '产品编码', dataIndex: 'productCode', width: 140 },
           { title: '名称', dataIndex: 'productName' },
           { title: '分类', dataIndex: 'category', width: 100 },
-          { title: '关联物料', dataIndex: 'materialCode', width: 120 },
+          { title: '关联 PCB', dataIndex: 'materialCode', width: 140, render: (v, row) => v || row.materialSpec || '-' },
+          { title: '成品库存', dataIndex: 'stockMaterialCode', width: 120, render: (v) => v || '-' },
           {
             title: '操作',
             width: 200,
@@ -240,7 +243,34 @@ export default function ProductListPage() {
             </Space.Compact>
           </Form.Item>
           <Form.Item name="productName" label="产品名称" rules={[{ required: true }]}>
-            <Input />
+            <Input
+              onBlur={async (e) => {
+                const name = String(e.target.value || '').trim();
+                if (!name || form.getFieldValue('materialId')) return;
+                try {
+                  const data = await suggestPcbMaterial({ productName: name });
+                  if (data.material) {
+                    form.setFieldsValue({ materialId: data.material.id });
+                    message.success(`已自动关联 PCB ${data.material.materialCode}`);
+                  } else if ((data.candidates || []).length > 1) {
+                    message.info('找到多个相近 PCB，请手动选择空板');
+                  }
+                } catch {
+                  /* ignore */
+                }
+              }}
+            />
+          </Form.Item>
+          <Form.Item
+            name="materialId"
+            label="关联 PCB（空板）"
+            extra="BOM 一般不含空板。锁单时会把这块 PCB 和 BOM 零件一起匹配库存。"
+          >
+            <MaterialSelect
+              category="pcb"
+              placeholder="搜索 PCB 编码 / 型号 / 规格"
+              compact={false}
+            />
           </Form.Item>
           <Form.Item name="unit" label="单位">
             <Input />
@@ -253,7 +283,7 @@ export default function ProductListPage() {
           </Form.Item>
           {!editing ? (
             <Text type="secondary">
-              保存后自动创建「成品 PCBA」库存物料（编码与产品编码相同），用于贴回入库。
+              保存后仍会生成同编码「成品 PCBA」库存物料，仅用于贴回入库；关联物料请选 PCB 空板。
             </Text>
           ) : null}
         </Form>

@@ -79,7 +79,7 @@ export default function DashboardPage() {
               采购 {c.purchasePendingLines || 0}　生产 {c.productionPendingLines || 0}
             </Text>
             <div>
-              <Button type="link" size="small" onClick={() => navigate('/pending-stock')}>
+              <Button type="link" size="small" onClick={() => navigate('/pending-stock/purchase')}>
                 查看待入库
               </Button>
             </div>

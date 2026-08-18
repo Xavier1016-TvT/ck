@@ -156,10 +156,12 @@ function normalizePayload(body, { partial = false } = {}) {
     data.material_name = String(body.materialName || '').trim();
   }
   if (!partial || body.spec !== undefined) {
-    data.spec = body.spec != null ? String(body.spec).trim() : null;
+    const spec = body.spec != null ? String(body.spec).trim() : '';
+    data.spec = spec || null;
   }
   if (!partial || body.package !== undefined) {
-    data.package = body.package != null ? String(body.package).trim() : null;
+    const pkg = body.package != null ? String(body.package).trim() : '';
+    data.package = pkg || null;
   }
   if (!partial || body.category !== undefined) {
     data.category = resolveCategoryCode(body.category);
@@ -209,15 +211,10 @@ function validateMaterialData(data, { requireAll = true } = {}) {
   if (requireAll || data.material_name !== undefined) {
     if (!data.material_name) throw new AppError('子分类不能为空', 400);
   }
-  // 必填：编码、型号(spec)、规格封装、子分类
+  // 必填：编码、分类/子分类、型号。规格、属性选填（PCB 常无规格）
   if (requireAll || data.spec !== undefined) {
     if (requireAll && (!data.spec || !String(data.spec).trim())) {
       throw new AppError('型号不能为空', 400);
-    }
-  }
-  if (requireAll || data.package !== undefined) {
-    if (requireAll && (!data.package || !String(data.package).trim())) {
-      throw new AppError('规格封装不能为空', 400);
     }
   }
   if (requireAll || data.category !== undefined) {
@@ -346,33 +343,25 @@ export function findDuplicateOrSimilar(data, { excludeId = null } = {}) {
     const rName = normText(row.material_name);
     const rRemark = normText(row.remark);
 
-    // 强重复：型号 + 品牌 + 封装 完全一致（三者都要有值才判强重复）
+    // 强重复：型号相同，且属性、规格都一致（空也算一致，便于 PCB 只填型号）
     const strongDup =
-      specN &&
-      brandN &&
-      pkgN &&
-      specN === rSpec &&
-      brandN === rBrand &&
-      pkgN === rPkg;
+      specN && specN === rSpec && brandN === rBrand && pkgN === rPkg;
 
     if (strongDup) {
       duplicates.push({
         ...briefMaterial(row),
         matchLevel: 'strong',
-        matchReason: '型号+品牌+封装完全一致',
+        matchReason: '型号+属性+规格一致',
       });
       continue;
     }
 
     const reasons = [];
-    // 优先级1：型号相似（最高）
     if (specN && rSpec && modelSimilar(data.spec, row.spec)) {
       reasons.push(specN === rSpec ? '型号相同' : '型号相似');
     }
-    // 优先级2：品牌
-    if (brandN && rBrand && brandN === rBrand) reasons.push('品牌相同');
-    // 优先级3：封装
-    if (pkgN && rPkg && pkgN === rPkg) reasons.push('封装相同');
+    if (brandN && rBrand && brandN === rBrand) reasons.push('属性相同');
+    if (pkgN && rPkg && pkgN === rPkg) reasons.push('规格相同');
     // 优先级4：规格/名称
     if (nameN && rName && textsSimilar(nameN, rName)) {
       reasons.push(nameN === rName ? '名称相同' : '名称相近');
@@ -462,7 +451,8 @@ function assertNoDuplicateContent(data, { excludeId = null, force = false } = {}
 /**
  * 建议编码：
  * - 半成品/MOD：6 位 MD0001（大类M + 子类D + 4位流水）
- * - 其它：类别缩写-品牌-流水（如 IC-TI-000001）
+ * - 填了属性：类别缩写-属性-流水（如 IC-TI-000001）
+ * - 未填属性：类别缩写-流水（如 PCB-000001 / IC-000001）
  */
 export function suggestMaterialCode(body = {}) {
   const category = resolveCategoryCode(body.category);
@@ -504,20 +494,18 @@ export function suggestMaterialCode(body = {}) {
   if (!typeCode) throw new AppError('无法识别类别缩写，请选择分类/子类', 400);
 
   const brandSlug = normalizeBrandSlug(body.brand ?? body.manufacturer);
-  if (!brandSlug) throw new AppError('请先填写品牌后再生成编码', 400);
-
-  const prefix = `${typeCode}-${brandSlug}-`;
+  const prefix = brandSlug ? `${typeCode}-${brandSlug}-` : `${typeCode}-`;
   const serial = nextSerialForCodePrefix(prefix);
   const materialCode = `${prefix}${String(serial).padStart(6, '0')}`;
 
   return {
     materialCode,
     typeCode,
-    brandSlug,
+    brandSlug: brandSlug || null,
     serial,
     prefix,
-    rule: '类别-品牌-流水号',
-    example: `${typeCode}-${brandSlug}-000001`,
+    rule: brandSlug ? '类别-属性-流水号' : '类别-流水号',
+    example: brandSlug ? `${typeCode}-${brandSlug}-000001` : `${typeCode}-000001`,
   };
 }
 
@@ -581,10 +569,10 @@ export function listMaterials(query = {}) {
   const keyword = String(query.q || query.keyword || '').trim();
   if (keyword) {
     where.push(
-      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ?)`
+      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ? OR IFNULL(m.manufacturer,'') LIKE ? OR IFNULL(m.subcategory,'') LIKE ?)`
     );
     const like = `%${keyword}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like, like);
   }
   if (query.category) {
     where.push('m.category = ?');
@@ -878,9 +866,25 @@ export function updateMaterialStatus(id, status) {
   return getMaterialById(id);
 }
 
+function tableHasColumn(db, table, column) {
+  try {
+    return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+  } catch {
+    return false;
+  }
+}
+
+function countByMaterial(db, table, mid) {
+  try {
+    return Number(db.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE material_id = ?`).get(mid)?.c || 0);
+  } catch {
+    return 0;
+  }
+}
+
 /**
  * 删除物料档案（导入/手工新建均可）
- * 有库存、批次或业务单据引用时不允许删
+ * 有库存、批次或业务单据引用时不允许删；档案附属（知识卡/别名/零库存行）一并清掉
  */
 export function deleteMaterial(id) {
   const db = getDb();
@@ -896,22 +900,14 @@ export function deleteMaterial(id) {
     throw new AppError(`物料 ${current.material_code} 仍有库存 ${qty}，不能删除`, 400);
   }
 
-  const batchCnt = Number(
-    db.prepare('SELECT COUNT(*) AS c FROM inventory_batches WHERE material_id = ?').get(mid).c
-  );
+  const batchCnt = countByMaterial(db, 'inventory_batches', mid);
   if (batchCnt > 0) {
     throw new AppError(`物料 ${current.material_code} 仍有批次记录，不能删除`, 400);
   }
 
-  const inboundCnt = Number(
-    db.prepare('SELECT COUNT(*) AS c FROM inbound_items WHERE material_id = ?').get(mid).c
-  );
-  const outboundCnt = Number(
-    db.prepare('SELECT COUNT(*) AS c FROM outbound_items WHERE material_id = ?').get(mid).c
-  );
-  const adjustCnt = Number(
-    db.prepare('SELECT COUNT(*) AS c FROM adjust_items WHERE material_id = ?').get(mid).c
-  );
+  const inboundCnt = countByMaterial(db, 'inbound_items', mid);
+  const outboundCnt = countByMaterial(db, 'outbound_items', mid);
+  const adjustCnt = countByMaterial(db, 'adjust_items', mid);
   if (inboundCnt + outboundCnt + adjustCnt > 0) {
     throw new AppError(
       `物料 ${current.material_code} 已有入出库/盘点单据，不能删除（可改停用）`,
@@ -919,13 +915,64 @@ export function deleteMaterial(id) {
     );
   }
 
+  const bomCnt = countByMaterial(db, 'bom_items', mid);
+  if (bomCnt > 0) {
+    throw new AppError(
+      `物料 ${current.material_code} 已被 ${bomCnt} 条 BOM 明细引用，请先从 BOM 里去掉再删`,
+      400
+    );
+  }
+
+  const woSnapCnt = countByMaterial(db, 'work_order_bom_snapshot', mid);
+  if (woSnapCnt > 0) {
+    throw new AppError(`物料 ${current.material_code} 已用于生产单，不能删除`, 400);
+  }
+
+  const purchaseCnt = countByMaterial(db, 'purchase_items', mid);
+  if (purchaseCnt > 0) {
+    throw new AppError(`物料 ${current.material_code} 已有采购单，不能删除`, 400);
+  }
+
+  const kitCnt = countByMaterial(db, 'kit_items', mid);
+  if (kitCnt > 0) {
+    throw new AppError(`物料 ${current.material_code} 已有配料单，不能删除`, 400);
+  }
+
+  const txnCnt = countByMaterial(db, 'stock_transactions', mid);
+  if (txnCnt > 0) {
+    throw new AppError(`物料 ${current.material_code} 已有库存流水，不能删除`, 400);
+  }
+
   db.exec('BEGIN');
   try {
     db.prepare('DELETE FROM inventory WHERE material_id = ?').run(mid);
+    if (tableHasColumn(db, 'material_knowledge', 'material_id')) {
+      db.prepare('DELETE FROM material_knowledge WHERE material_id = ?').run(mid);
+    }
+    if (tableHasColumn(db, 'material_aliases', 'material_id')) {
+      db.prepare('DELETE FROM material_aliases WHERE material_id = ?').run(mid);
+    }
+    if (tableHasColumn(db, 'products', 'material_id')) {
+      db.prepare('UPDATE products SET material_id = NULL WHERE material_id = ?').run(mid);
+    }
+    if (tableHasColumn(db, 'products', 'stock_material_id')) {
+      db.prepare('UPDATE products SET stock_material_id = NULL WHERE stock_material_id = ?').run(mid);
+    }
+    if (tableHasColumn(db, 'products', 'stock_material_id')) {
+      db.prepare('UPDATE products SET stock_material_id = NULL WHERE stock_material_id = ?').run(
+        mid
+      );
+    }
     db.prepare('DELETE FROM materials WHERE id = ?').run(mid);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
+    if (String(err.message || '').toLowerCase().includes('foreign key')) {
+      throw new AppError(
+        `物料 ${current.material_code} 仍被其他资料引用，不能删除`,
+        400
+      );
+    }
     throw err;
   }
 
@@ -1031,13 +1078,13 @@ export function importMaterials(items) {
           continue;
         }
 
-        // 导入内强重复键：型号+品牌+封装
+        // 导入内强重复键：型号+属性+规格
         const contentKey = `${normText(data.spec)}|${normText(data.manufacturer)}|${normText(data.package)}`;
         if (contentKey !== '||' && seenContent.has(contentKey)) {
           result.failed.push({
             line,
             materialCode: data.material_code,
-            message: `与导入文件内 ${seenContent.get(contentKey)} 强重复（型号+品牌+封装）`,
+            message: `与导入文件内 ${seenContent.get(contentKey)} 强重复（型号+属性+规格）`,
           });
           continue;
         }
@@ -1050,7 +1097,7 @@ export function importMaterials(items) {
             message: `与已有物料强重复：${duplicates
               .slice(0, 2)
               .map((d) => d.materialCode)
-              .join('、')}（型号+品牌+封装）`,
+              .join('、')}（型号+属性+规格）`,
           });
           continue;
         }

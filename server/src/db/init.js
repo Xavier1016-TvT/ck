@@ -217,6 +217,39 @@ function migrateSchema() {
   }
 
   migratePhase2Tables(db);
+  migrateProductBoardColumns(db);
+}
+
+/** 产品：material_id = PCB 空板；stock_material_id = 成品 PCBA（贴回入库） */
+function migrateProductBoardColumns(db) {
+  if (!tableExists(db, 'products')) return;
+  const cols = db.prepare(`PRAGMA table_info(products)`).all().map((c) => c.name);
+  if (!cols.includes('stock_material_id')) {
+    db.exec(`ALTER TABLE products ADD COLUMN stock_material_id INTEGER`);
+    console.log('[db] 已迁移: products.stock_material_id');
+  }
+
+  db.exec(`
+    UPDATE products
+    SET stock_material_id = material_id
+    WHERE stock_material_id IS NULL
+      AND material_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM materials m
+        WHERE m.id = products.material_id
+          AND LOWER(IFNULL(m.category, '')) = 'pcba'
+      );
+
+    UPDATE products
+    SET material_id = NULL
+    WHERE stock_material_id IS NOT NULL
+      AND material_id = stock_material_id
+      AND EXISTS (
+        SELECT 1 FROM materials m
+        WHERE m.id = products.stock_material_id
+          AND LOWER(IFNULL(m.category, '')) = 'pcba'
+      );
+  `);
 }
 
 /** 二期雏形表：产品 / BOM / 生产 / 采购 / 配料 / 贴回 */
@@ -252,11 +285,13 @@ CREATE TABLE IF NOT EXISTS products (
   unit TEXT NOT NULL DEFAULT 'PCS',
   brand TEXT,
   material_id INTEGER,
+  stock_material_id INTEGER,
   remark TEXT,
   status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  FOREIGN KEY (material_id) REFERENCES materials(id)
+  FOREIGN KEY (material_id) REFERENCES materials(id),
+  FOREIGN KEY (stock_material_id) REFERENCES materials(id)
 );
 CREATE INDEX IF NOT EXISTS idx_products_name ON products(product_name);
 

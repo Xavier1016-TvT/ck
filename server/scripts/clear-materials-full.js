@@ -49,6 +49,11 @@ try {
 
   if (db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='products'`).get()) {
     db.exec('UPDATE products SET material_id = NULL');
+    try {
+      db.exec('UPDATE products SET stock_material_id = NULL');
+    } catch {
+      /* 旧库无此列 */
+    }
   }
 
   db.exec('DELETE FROM materials');

@@ -46,13 +46,14 @@ function resolveSelected(pathname) {
   if (pathname.startsWith('/purchases')) return '/purchases';
   if (pathname.startsWith('/kits')) return '/kits';
   if (pathname.startsWith('/dashboard')) return '/dashboard';
-  if (pathname.startsWith('/pending-stock')) return '/pending-stock';
+  if (pathname.startsWith('/pending-stock/production')) return '/pending-stock/production';
+  if (pathname.startsWith('/pending-stock')) return '/pending-stock/purchase';
   if (pathname.startsWith('/inventory')) return '/inventory';
   if (pathname.startsWith('/inbounds')) return '/inbounds';
   if (pathname.startsWith('/outbounds')) return '/outbounds';
   if (pathname.startsWith('/adjusts')) return '/adjusts';
   if (pathname.startsWith('/material-convert')) return '/material-convert';
-  if (pathname.startsWith('/stock-transactions')) return '/stock-transactions';
+  if (pathname.startsWith('/stock-transactions')) return '/inventory';
   if (pathname.startsWith('/home')) return '/home';
   return pathname;
 }
@@ -176,42 +177,58 @@ export default function AppLayout() {
           onClick: () => navigate('/inventory'),
         },
         {
-          key: '/pending-stock',
+          key: 'pending-stock',
           icon: <HourglassOutlined />,
           label: '待入库',
-          onClick: () => navigate('/pending-stock'),
+          children: [
+            {
+              key: '/pending-stock/purchase',
+              label: '采购待入库',
+              onClick: () => navigate('/pending-stock/purchase'),
+            },
+            {
+              key: '/pending-stock/production',
+              label: '生产待入库',
+              onClick: () => navigate('/pending-stock/production'),
+            },
+          ],
         },
         {
-          key: '/inbounds',
+          key: 'io-orders',
           icon: <InboxOutlined />,
-          label: '入库单',
-          onClick: () => navigate('/inbounds'),
+          label: '出入库单',
+          children: [
+            {
+              key: '/inbounds',
+              label: '入库单',
+              onClick: () => navigate('/inbounds'),
+            },
+            {
+              key: '/outbounds',
+              label: '出库单',
+              onClick: () => navigate('/outbounds'),
+            },
+          ],
         },
         {
-          key: '/outbounds',
-          icon: <ExportOutlined />,
-          label: '出库单',
-          onClick: () => navigate('/outbounds'),
-        },
-        {
-          key: '/adjusts',
+          key: 'adjust-group',
           icon: <DiffOutlined />,
           label: '盘点调整',
-          onClick: () => navigate('/adjusts'),
-        },
-        {
-          key: '/material-convert',
-          icon: <SwapOutlined />,
-          label: '物料转换',
-          onClick: () => navigate('/material-convert'),
+          children: [
+            {
+              key: '/adjusts',
+              label: '盘点单',
+              onClick: () => navigate('/adjusts'),
+            },
+            {
+              key: '/material-convert',
+              icon: <SwapOutlined />,
+              label: '物料转换',
+              onClick: () => navigate('/material-convert'),
+            },
+          ],
         },
       ],
-    },
-    {
-      key: '/stock-transactions',
-      icon: <UnorderedListOutlined />,
-      label: '库存流水',
-      onClick: () => navigate('/stock-transactions'),
     }
   );
 
@@ -256,7 +273,9 @@ export default function AppLayout() {
           inlineCollapsed={collapsed}
           selectedKeys={[selected === '/' ? '/home' : selected]}
           defaultOpenKeys={
-            collapsed ? [] : ['archive', 'stock', 'production-group']
+            collapsed
+              ? []
+              : ['archive', 'stock', 'production-group', 'pending-stock', 'io-orders', 'adjust-group']
           }
           items={menuItems}
         />

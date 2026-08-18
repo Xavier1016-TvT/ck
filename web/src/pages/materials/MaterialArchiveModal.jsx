@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
-  Descriptions,
   Form,
   Image,
   Input,
   Modal,
   Popconfirm,
+  Select,
   Space,
   Table,
   Typography,
@@ -14,27 +14,43 @@ import {
   message,
 } from 'antd';
 import { useNavigate } from 'react-router-dom';
-import { fetchMaterial, updateMaterialKnowledge } from '../../api/materials';
+import {
+  deleteMaterial,
+  fetchMaterial,
+  updateMaterial,
+  updateMaterialKnowledge,
+} from '../../api/materials';
+import { fetchCategories } from '../../api/meta';
 import { useAuth } from '../../auth/AuthContext';
 import { compressImageForUpload } from '../../utils/compressImage';
 
 const { Text } = Typography;
 
 /**
- * 物料档案弹窗：基本情况 / 包装容量 / 图片 / 替代料 / BOM 引用
- * 图片支持：粘贴（Ctrl+V）/ 拖拽 / 选文件，粘贴后直接上传无需先存盘
+ * 物料档案：改名称/分类/型号/规格/属性，以及图片、用途、替代料；也可删除。
  */
-export default function MaterialArchiveModal({ open, materialId, onClose, onSaved }) {
+export default function MaterialArchiveModal({ open, materialId, onClose, onSaved, onDeleted }) {
   const navigate = useNavigate();
   const { user } = useAuth();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [material, setMaterial] = useState(null);
+  const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [pasteHover, setPasteHover] = useState(false);
   const [form] = Form.useForm();
   const pasteZoneRef = useRef(null);
   const uploadingRef = useRef(false);
+
+  const watchCategory = Form.useWatch('category', form);
+  const categoryOptions = useMemo(
+    () => categories.map((c) => ({ value: c.code, label: c.label })),
+    [categories]
+  );
+  const subcategoryOptions = useMemo(() => {
+    const cat = categories.find((c) => c.code === watchCategory);
+    return (cat?.children || []).map((name) => ({ value: name, label: name }));
+  }, [categories, watchCategory]);
 
   async function load() {
     if (!materialId) return;
@@ -43,6 +59,13 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       const data = await fetchMaterial(materialId);
       setMaterial(data);
       form.setFieldsValue({
+        materialName: data.materialName || data.subcategory || '',
+        category: data.category,
+        subcategory: data.subcategory,
+        spec: data.spec,
+        package: data.package,
+        brand: data.brand,
+        remark: data.remark,
         packQty: data.knowledge?.packQty || '',
         alternateParts: data.knowledge?.alternateParts || '',
         description: data.knowledge?.description || '',
@@ -54,6 +77,14 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    if (open) {
+      fetchCategories()
+        .then(setCategories)
+        .catch(() => {});
+    }
+  }, [open]);
 
   useEffect(() => {
     if (open && materialId) {
@@ -69,14 +100,37 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     const values = await form.validateFields();
     setSaving(true);
     try {
-      const updated = await updateMaterialKnowledge(materialId, values);
-      setMaterial(updated);
+      const updated = await updateMaterial(materialId, {
+        materialName: values.materialName || values.subcategory,
+        category: values.category,
+        subcategory: values.subcategory,
+        spec: values.spec,
+        package: values.package || null,
+        brand: values.brand || null,
+        remark: values.remark || null,
+      });
+      const withKn = await updateMaterialKnowledge(materialId, {
+        packQty: values.packQty,
+        alternateParts: values.alternateParts,
+        description: values.description,
+      });
+      setMaterial(withKn || updated);
       message.success('档案已保存');
-      onSaved?.(updated);
+      onSaved?.(withKn || updated);
     } catch (e) {
       message.error(e.message || '保存失败');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    try {
+      await deleteMaterial(materialId);
+      message.success(`已删除 ${material?.materialCode || ''}`);
+      onDeleted?.();
+    } catch (e) {
+      message.error(e.message || '删除失败');
     }
   }
 
@@ -87,7 +141,9 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     try {
       const compressed = await compressImageForUpload(file);
       const updated = await updateMaterialKnowledge(materialId, {
-        ...form.getFieldsValue(),
+        packQty: form.getFieldValue('packQty'),
+        alternateParts: form.getFieldValue('alternateParts'),
+        description: form.getFieldValue('description'),
         imageFileName: compressed.fileName,
         imageBase64: compressed.dataUrl,
       });
@@ -109,7 +165,9 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     setSaving(true);
     try {
       const updated = await updateMaterialKnowledge(materialId, {
-        ...form.getFieldsValue(),
+        packQty: form.getFieldValue('packQty'),
+        alternateParts: form.getFieldValue('alternateParts'),
+        description: form.getFieldValue('description'),
         imagePath: null,
       });
       setMaterial(updated);
@@ -135,7 +193,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     return null;
   }
 
-  // 弹窗打开时可直接 Ctrl+V 贴图（截图/复制的图片）
   useEffect(() => {
     if (!open || !canEdit || !materialId) return undefined;
 
@@ -149,7 +206,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       const hasText = [...(e.clipboardData?.items || [])].some(
         (it) => it.type === 'text/plain'
       );
-      // 在输入框粘贴文字时不抢剪贴板
       if (typing && hasText) return;
 
       e.preventDefault();
@@ -175,162 +231,211 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       destroyOnHidden
       confirmLoading={saving}
       footer={
-        <Space>
-          <Button onClick={onClose}>关闭</Button>
+        <Space style={{ width: '100%', justifyContent: 'space-between' }}>
           {canEdit ? (
-            <Button type="primary" loading={saving} onClick={saveArchive}>
-              保存档案
-            </Button>
-          ) : null}
+            <Popconfirm
+              title={`确定删除编码 ${material?.materialCode || ''}？`}
+              description="有库存、BOM 或业务单据时无法删除"
+              okText="删除"
+              okButtonProps={{ danger: true }}
+              onConfirm={handleDelete}
+            >
+              <Button danger>删除物料</Button>
+            </Popconfirm>
+          ) : (
+            <span />
+          )}
+          <Space>
+            <Button onClick={onClose}>关闭</Button>
+            {canEdit ? (
+              <Button type="primary" loading={saving} onClick={saveArchive}>
+                保存档案
+              </Button>
+            ) : null}
+          </Space>
         </Space>
       }
     >
       {loading || !material ? (
         <Text type="secondary">加载中…</Text>
       ) : (
-        <>
-          <Descriptions
-            size="small"
-            bordered
-            column={2}
-            style={{ marginBottom: 16 }}
-            title="基本情况"
-          >
-            <Descriptions.Item label="编码">{material.materialCode}</Descriptions.Item>
-            <Descriptions.Item label="型号">{material.spec || '-'}</Descriptions.Item>
-            <Descriptions.Item label="规格封装">{material.package || '-'}</Descriptions.Item>
-            <Descriptions.Item label="品牌">{material.brand || '-'}</Descriptions.Item>
-            <Descriptions.Item label="分类">
-              {material.categoryLabel || material.category || '-'}
-            </Descriptions.Item>
-            <Descriptions.Item label="子分类">{material.subcategory || '-'}</Descriptions.Item>
-            <Descriptions.Item label="备注" span={2}>
-              {material.remark || '-'}
-            </Descriptions.Item>
-          </Descriptions>
+        <Form form={form} layout="vertical" disabled={!canEdit}>
+          <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+            编码 {material.materialCode}（建档后不改）。名称、分类、型号、规格、属性在此修改。
+          </Text>
 
-          <Form form={form} layout="vertical" disabled={!canEdit}>
-            <Form.Item name="packQty" label="包装容量">
-              <Input placeholder="如：5000/卷、1000pcs/盘" />
-            </Form.Item>
-
+          <Space size="middle" style={{ display: 'flex' }} align="start">
             <Form.Item
-              label="物料图片"
-              extra={
-                canEdit
-                  ? '可直接 Ctrl+V 粘贴截图/图片，或拖到虚线框里；大图会自动压缩后保存，不用先改尺寸。'
-                  : undefined
-              }
+              name="category"
+              label="分类"
+              rules={[{ required: true, message: '请选择分类' }]}
+              style={{ flex: 1 }}
             >
-              <div
-                ref={pasteZoneRef}
-                tabIndex={0}
-                onClick={() => pasteZoneRef.current?.focus()}
-                onPaste={(e) => {
-                  if (!canEdit) return;
-                  const file = takeImageFromClipboard(e.clipboardData);
-                  if (!file) return;
-                  e.preventDefault();
-                  e.stopPropagation();
+              <Select
+                options={categoryOptions}
+                onChange={(v) => {
+                  form.setFieldValue('subcategory', undefined);
+                  if (v === 'mod') form.setFieldValue('subcategory', 'MOD');
+                  if (v === 'pcb') form.setFieldValue('subcategory', '裸板');
+                  if (v === 'pcba') form.setFieldValue('subcategory', '已贴片');
+                }}
+              />
+            </Form.Item>
+            <Form.Item
+              name="subcategory"
+              label="子分类"
+              rules={[{ required: true, message: '请选择子分类' }]}
+              style={{ flex: 1 }}
+            >
+              <Select options={subcategoryOptions} />
+            </Form.Item>
+          </Space>
+
+          <Form.Item name="materialName" label="物料名称">
+            <Input placeholder="可改；不填则跟子分类" />
+          </Form.Item>
+
+          <Form.Item
+            name="spec"
+            label="型号"
+            rules={[{ required: true, message: '请输入型号' }]}
+          >
+            <Input />
+          </Form.Item>
+
+          <Space size="middle" style={{ display: 'flex' }} align="start">
+            <Form.Item name="package" label="规格" style={{ flex: 1 }}>
+              <Input placeholder="可选。PCB 可留空" />
+            </Form.Item>
+            <Form.Item name="brand" label="属性" style={{ flex: 1 }}>
+              <Input placeholder="可选" />
+            </Form.Item>
+          </Space>
+
+          <Form.Item name="remark" label="备注">
+            <Input.TextArea rows={2} />
+          </Form.Item>
+
+          <Form.Item name="packQty" label="包装容量">
+            <Input placeholder="如：5000/卷、1000pcs/盘" />
+          </Form.Item>
+
+          <Form.Item
+            label="物料图片"
+            extra={
+              canEdit
+                ? '可直接 Ctrl+V 粘贴截图/图片，或拖到虚线框里；大图会自动压缩后保存。'
+                : undefined
+            }
+          >
+            <div
+              ref={pasteZoneRef}
+              tabIndex={0}
+              onClick={() => pasteZoneRef.current?.focus()}
+              onPaste={(e) => {
+                if (!canEdit) return;
+                const file = takeImageFromClipboard(e.clipboardData);
+                if (!file) return;
+                e.preventDefault();
+                e.stopPropagation();
+                uploadImage(file);
+              }}
+              onDragOver={(e) => {
+                if (!canEdit) return;
+                e.preventDefault();
+                setPasteHover(true);
+              }}
+              onDragLeave={() => setPasteHover(false)}
+              onDrop={(e) => {
+                if (!canEdit) return;
+                e.preventDefault();
+                setPasteHover(false);
+                const file = e.dataTransfer?.files?.[0];
+                if (file && file.type.startsWith('image/')) {
                   uploadImage(file);
-                }}
-                onDragOver={(e) => {
-                  if (!canEdit) return;
-                  e.preventDefault();
-                  setPasteHover(true);
-                }}
-                onDragLeave={() => setPasteHover(false)}
-                onDrop={(e) => {
-                  if (!canEdit) return;
-                  e.preventDefault();
-                  setPasteHover(false);
-                  const file = e.dataTransfer?.files?.[0];
-                  if (file && file.type.startsWith('image/')) {
-                    uploadImage(file);
-                  } else {
-                    message.warning('请拖入图片文件');
-                  }
-                }}
-                style={{
-                  display: 'flex',
-                  gap: 16,
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  padding: 12,
-                  borderRadius: 8,
-                  border: `1px dashed ${pasteHover ? '#1f4e79' : '#d9d9d9'}`,
-                  background: pasteHover ? '#f0f5fa' : '#fafafa',
-                  outline: 'none',
-                  cursor: canEdit ? 'pointer' : 'default',
-                }}
-              >
-                {imageUrl ? (
-                  <Image
-                    src={imageUrl}
-                    width={140}
-                    height={140}
-                    style={{ objectFit: 'contain', background: '#fff', borderRadius: 4 }}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      width: 140,
-                      height: 140,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      background: '#fff',
-                      borderRadius: 4,
-                      color: '#999',
-                      fontSize: 13,
-                      textAlign: 'center',
-                      padding: 8,
-                    }}
-                  >
-                    {canEdit ? '点击此处后 Ctrl+V 粘贴' : '暂无图片'}
-                  </div>
-                )}
-                {canEdit ? (
-                  <Space direction="vertical" size={8}>
-                    <Text type="secondary">Win+Shift+S 截图后，在这里 Ctrl+V</Text>
-                    <Space wrap>
-                      <Upload
-                        accept="image/*"
-                        maxCount={1}
-                        showUploadList={false}
-                        beforeUpload={uploadImage}
+                } else {
+                  message.warning('请拖入图片文件');
+                }
+              }}
+              style={{
+                display: 'flex',
+                gap: 16,
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                padding: 12,
+                borderRadius: 8,
+                border: `1px dashed ${pasteHover ? '#1f4e79' : '#d9d9d9'}`,
+                background: pasteHover ? '#f0f5fa' : '#fafafa',
+                outline: 'none',
+                cursor: canEdit ? 'pointer' : 'default',
+              }}
+            >
+              {imageUrl ? (
+                <Image
+                  src={imageUrl}
+                  width={140}
+                  height={140}
+                  style={{ objectFit: 'contain', background: '#fff', borderRadius: 4 }}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: 140,
+                    height: 140,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: '#fff',
+                    borderRadius: 4,
+                    color: '#999',
+                    fontSize: 13,
+                    textAlign: 'center',
+                    padding: 8,
+                  }}
+                >
+                  {canEdit ? '点击此处后 Ctrl+V 粘贴' : '暂无图片'}
+                </div>
+              )}
+              {canEdit ? (
+                <Space direction="vertical" size={8}>
+                  <Text type="secondary">Win+Shift+S 截图后，在这里 Ctrl+V</Text>
+                  <Space wrap>
+                    <Upload
+                      accept="image/*"
+                      maxCount={1}
+                      showUploadList={false}
+                      beforeUpload={uploadImage}
+                    >
+                      <Button loading={saving} size="small">
+                        {imageUrl ? '更换图片' : '选择文件'}
+                      </Button>
+                    </Upload>
+                    {imageUrl ? (
+                      <Popconfirm
+                        title="删除这张图片？"
+                        description="贴错了可以删，删后可再粘贴"
+                        okText="删除"
+                        okButtonProps={{ danger: true }}
+                        onConfirm={removeImage}
                       >
-                        <Button loading={saving} size="small">
-                          {imageUrl ? '更换图片' : '选择文件'}
+                        <Button danger size="small" loading={saving}>
+                          删除图片
                         </Button>
-                      </Upload>
-                      {imageUrl ? (
-                        <Popconfirm
-                          title="删除这张图片？"
-                          description="贴错了可以删，删后可再粘贴"
-                          okText="删除"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={removeImage}
-                        >
-                          <Button danger size="small" loading={saving}>
-                            删除图片
-                          </Button>
-                        </Popconfirm>
-                      ) : null}
-                    </Space>
+                      </Popconfirm>
+                    ) : null}
                   </Space>
-                ) : null}
-              </div>
-            </Form.Item>
+                </Space>
+              ) : null}
+            </div>
+          </Form.Item>
 
-            <Form.Item name="alternateParts" label="替代料">
-              <Input.TextArea rows={2} placeholder="可互换料号/型号及兼容条件" />
-            </Form.Item>
+          <Form.Item name="alternateParts" label="替代料">
+            <Input.TextArea rows={2} placeholder="可互换料号/型号及兼容条件" />
+          </Form.Item>
 
-            <Form.Item name="description" label="说明">
-              <Input.TextArea rows={2} placeholder="可选：用途或其它补充说明" />
-            </Form.Item>
-          </Form>
+          <Form.Item name="description" label="说明（用途 / 长什么样）">
+            <Input.TextArea rows={2} placeholder="这个料是什么、有什么用、外观等" />
+          </Form.Item>
 
           <div style={{ marginTop: 8, marginBottom: 8 }}>
             <Text strong>BOM 引用</Text>
@@ -377,7 +482,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
               },
             ]}
           />
-        </>
+        </Form>
       )}
     </Modal>
   );

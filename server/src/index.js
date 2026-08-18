@@ -2,8 +2,15 @@ import { config } from './config/index.js';
 import { bootstrapDatabase } from './db/init.js';
 import { createApp } from './app.js';
 import { startDailyDbBackupScheduler } from './jobs/dailyDbBackup.js';
+import { relinkProductBoardMaterials } from './services/productService.js';
 
 bootstrapDatabase();
+try {
+  const n = relinkProductBoardMaterials();
+  if (n) console.log(`[db] 已按名称补关联 PCB 空板: ${n} 个产品`);
+} catch (err) {
+  console.warn('[db] 补关联 PCB 跳过:', err?.message || err);
+}
 
 const app = createApp();
 

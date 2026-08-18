@@ -238,11 +238,13 @@ CREATE TABLE IF NOT EXISTS products (
   unit TEXT NOT NULL DEFAULT 'PCS',
   brand TEXT,
   material_id INTEGER,
+  stock_material_id INTEGER,
   remark TEXT,
   status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  FOREIGN KEY (material_id) REFERENCES materials(id)
+  FOREIGN KEY (material_id) REFERENCES materials(id),
+  FOREIGN KEY (stock_material_id) REFERENCES materials(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_products_name ON products(product_name);

@@ -1,28 +1,57 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Select, Spin } from 'antd';
-import { fetchMaterials } from '../api/materials';
+import { fetchMaterial, fetchMaterials } from '../api/materials';
+
+function toOption(m) {
+  return {
+    value: m.id,
+    code: m.materialCode,
+    spec: m.spec || '',
+    package: m.package || '',
+    label: [m.materialCode, m.spec || '-', m.package || '-'].join('  '),
+    material: m,
+  };
+}
 
 /**
- * 物料下拉（支持搜索编码/型号/规格）
- * 界面约定：型号=spec，规格=package
+ * 物料下拉（搜索编码/型号/规格）
+ * 下拉列出编码 + 完整型号/规格；表格里选中后只显示编码。
  * onChange(materialId, materialObject)
  */
-export default function MaterialSelect({ value, onChange, disabled, allowClear = true }) {
+export default function MaterialSelect({
+  value,
+  onChange,
+  disabled,
+  allowClear = true,
+  category,
+  placeholder = '搜索编码 / 型号 / 规格',
+  compact = true,
+}) {
   const [options, setOptions] = useState([]);
   const [fetching, setFetching] = useState(false);
   const timer = useRef(null);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+
+  function mergeOptions(list) {
+    setOptions((prev) => {
+      const next = list.map(toOption);
+      const keep = prev.find((o) => o.value === valueRef.current);
+      if (keep && !next.some((o) => o.value === keep.value)) next.unshift(keep);
+      return next;
+    });
+  }
 
   async function search(keyword) {
     setFetching(true);
     try {
-      const data = await fetchMaterials({ q: keyword || '', page: 1, pageSize: 30 });
-      setOptions(
-        (data.list || []).map((m) => ({
-          value: m.id,
-          label: [m.materialCode, m.spec || '-', m.package || '-'].join(' | '),
-          material: m,
-        }))
-      );
+      const data = await fetchMaterials({
+        q: keyword || '',
+        page: 1,
+        pageSize: 80,
+        category,
+      });
+      mergeOptions(data.list || []);
     } finally {
       setFetching(false);
     }
@@ -33,22 +62,57 @@ export default function MaterialSelect({ value, onChange, disabled, allowClear =
     timer.current = setTimeout(() => search(text), 250);
   }
 
+  useEffect(() => {
+    if (!value) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const m = await fetchMaterial(value);
+        if (cancelled || !m) return;
+        setOptions((prev) => {
+          if (prev.some((o) => o.value === m.id)) return prev;
+          return [toOption(m), ...prev];
+        });
+      } catch {
+        /* ignore */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [value]);
+
   return (
     <Select
       showSearch
       allowClear={allowClear}
       disabled={disabled}
       value={value}
-      placeholder="搜索编码 / 型号 / 规格"
+      placeholder={placeholder}
       filterOption={false}
+      optionLabelProp={compact ? 'code' : 'label'}
+      popupMatchSelectWidth={false}
+      listHeight={360}
+      optionRender={(ori) => {
+        const m = ori.data?.material;
+        return (
+          <div style={{ lineHeight: 1.35, whiteSpace: 'normal', padding: '2px 0' }}>
+            <div style={{ fontWeight: 600 }}>{m?.materialCode || ori.data?.code}</div>
+            <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12 }}>
+              型号 {m?.spec || '-'}　规格 {m?.package || '-'}
+            </div>
+          </div>
+        );
+      }}
       onSearch={handleSearch}
-      onDropdownVisibleChange={(open) => {
+      onOpenChange={(open) => {
         if (open && options.length === 0) search('');
       }}
       onChange={(id, option) => onChange?.(id, option?.material)}
       notFoundContent={fetching ? <Spin size="small" /> : '无数据'}
       options={options}
-      style={{ width: '100%', minWidth: 280 }}
+      style={{ width: '100%', minWidth: compact ? 128 : 240 }}
+      styles={{ popup: { root: { minWidth: 460, maxWidth: 640 } } }}
       defaultActiveFirstOption={false}
     />
   );

@@ -52,16 +52,20 @@ export default function ProductDetailPage() {
           <Descriptions.Item label="分类">{product.category || '-'}</Descriptions.Item>
           <Descriptions.Item label="单位">{product.unit || '-'}</Descriptions.Item>
           <Descriptions.Item label="厂家">{product.brand || '-'}</Descriptions.Item>
-          <Descriptions.Item label="库存编码">
-            {product.materialCode || '（未关联，保存产品后自动生成）'}
+          <Descriptions.Item label="关联 PCB">
+            {product.materialCode
+              ? `${product.materialCode}${product.materialSpec ? ` / ${product.materialSpec}` : ''}`
+              : '未关联空板，请编辑产品选择同名 PCB'}
+          </Descriptions.Item>
+          <Descriptions.Item label="成品库存">
+            {product.stockMaterialCode || '（保存产品后自动生成同编码 PCBA）'}
           </Descriptions.Item>
           <Descriptions.Item label="备注" span={2}>
             {product.remark || '-'}
           </Descriptions.Item>
         </Descriptions>
         <Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
-          BOM 用物料档案中的零件贴装成产品；成品库存挂在同编码的「成品 PCBA」物料上，贴回可入库。
-          零件知识资料在物料档案维护。
+          锁单匹配 = BOM 零件 + 关联的 PCB 空板。成品贴回入库走同编码 PCBA，不占用空板库存编码。
         </Text>
       </Card>
 

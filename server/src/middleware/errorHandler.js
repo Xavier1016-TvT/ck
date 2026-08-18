@@ -5,9 +5,15 @@ export function notFoundHandler(req, _res, next) {
 }
 
 export function errorHandler(err, _req, res, _next) {
-  const statusCode = err.statusCode || 500;
+  const isFk =
+    err?.errcode === 787 ||
+    String(err?.errstr || '').includes('constraint') ||
+    /foreign key/i.test(String(err?.message || ''));
+  const statusCode = err.statusCode || (isFk ? 400 : 500);
   const code = err.code || statusCode;
-  const message = err.message || '服务器内部错误';
+  const message = isFk && !err.statusCode
+    ? '该资料仍被其他单据/档案引用，不能删除'
+    : err.message || '服务器内部错误';
 
   if (statusCode >= 500) {
     console.error('[error]', err);

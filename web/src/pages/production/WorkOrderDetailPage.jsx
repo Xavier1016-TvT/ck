@@ -142,7 +142,7 @@ export default function WorkOrderDetailPage() {
       </Card>
 
       <Card
-        title="库存匹配"
+        title="库存匹配（BOM 零件 + 产品关联 PCB）"
         size="small"
         style={{ marginBottom: 16 }}
         extra={
@@ -185,8 +185,14 @@ export default function WorkOrderDetailPage() {
           pagination={false}
           scroll={{ x: 900 }}
           columns={[
-            { title: '料号', dataIndex: 'materialCode', width: 120 },
-            { title: '名称', dataIndex: 'materialName', width: 140 },
+            { title: '料号', dataIndex: 'materialCode', width: 120, render: (v, r) => (
+              <Space size={4}>
+                <span>{v || '-'}</span>
+                {r.isPcb ? <Tag color="blue">PCB</Tag> : null}
+              </Space>
+            ) },
+            { title: '型号', dataIndex: 'spec', width: 160, ellipsis: true, render: (v) => v || '-' },
+            { title: '规格', dataIndex: 'package', width: 100, ellipsis: true, render: (v) => v || '-' },
             { title: '单机用量', dataIndex: 'qtyPer', width: 90 },
             { title: '需求', dataIndex: 'requiredQty', width: 90 },
             { title: '库存', dataIndex: 'stockQty', width: 90 },

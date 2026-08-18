@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, DatePicker, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { fetchStockTransactions } from '../../api/stock';
 
 const { Title, Paragraph } = Typography;
@@ -14,6 +14,7 @@ const TYPE_MAP = {
 };
 
 export default function StockTxnPage() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [loading, setLoading] = useState(false);
   const [list, setList] = useState([]);
@@ -125,9 +126,19 @@ export default function StockTxnPage() {
 
   return (
     <div>
-      <Title level={3} style={{ marginTop: 0 }}>
-        库存流水
-      </Title>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          marginBottom: 8,
+        }}
+      >
+        <Title level={3} style={{ margin: 0 }}>
+          库存流水
+        </Title>
+        <Button onClick={() => navigate('/inventory')}>返回库存总览</Button>
+      </div>
       <Paragraph type="secondary" style={{ marginBottom: 12 }}>
         记录所有入出库与盘点调整。可展开行查看批次扣减/增加明细。
       </Paragraph>

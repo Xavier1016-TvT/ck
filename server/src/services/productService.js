@@ -20,6 +20,9 @@ function mapProduct(row, knowledge = null) {
     brand: row.brand,
     materialId: row.material_id,
     materialCode: row.material_code || null,
+    materialSpec: row.pcb_spec || null,
+    stockMaterialId: row.stock_material_id || null,
+    stockMaterialCode: row.stock_material_code || null,
     remark: row.remark,
     status: row.status,
     createdAt: row.created_at,
@@ -35,6 +38,12 @@ function mapProduct(row, knowledge = null) {
         }
       : null,
   };
+}
+
+function isPcbMaterial(id) {
+  if (!id) return false;
+  const mat = getDb().prepare('SELECT category FROM materials WHERE id = ?').get(Number(id));
+  return !!mat && String(mat.category || '').toLowerCase() === 'pcb';
 }
 
 function loadKnowledge(productId) {
@@ -68,9 +77,13 @@ export function listProducts(query = {}) {
     .get(...params).cnt;
   const rows = db
     .prepare(
-      `SELECT p.*, m.material_code
+      `SELECT p.*,
+              pcb.material_code AS material_code,
+              pcb.spec AS pcb_spec,
+              stock.material_code AS stock_material_code
        FROM products p
-       LEFT JOIN materials m ON m.id = p.material_id
+       LEFT JOIN materials pcb ON pcb.id = p.material_id
+       LEFT JOIN materials stock ON stock.id = p.stock_material_id
        ${whereSql}
        ORDER BY p.product_code ASC
        LIMIT ? OFFSET ?`
@@ -87,9 +100,13 @@ export function listProducts(query = {}) {
 export function getProduct(id) {
   const row = getDb()
     .prepare(
-      `SELECT p.*, m.material_code
+      `SELECT p.*,
+              pcb.material_code AS material_code,
+              pcb.spec AS pcb_spec,
+              stock.material_code AS stock_material_code
        FROM products p
-       LEFT JOIN materials m ON m.id = p.material_id
+       LEFT JOIN materials pcb ON pcb.id = p.material_id
+       LEFT JOIN materials stock ON stock.id = p.stock_material_id
        WHERE p.id = ?`
     )
     .get(Number(id));
@@ -109,9 +126,14 @@ function validateBody(body, requireAll = true) {
   let materialId = null;
   if (body.materialId != null && String(body.materialId).trim() !== '') {
     materialId = Number(body.materialId);
-    if (!Number.isFinite(materialId)) throw new AppError('关联物料 ID 无效', 400);
-    const mat = getDb().prepare('SELECT id FROM materials WHERE id = ?').get(materialId);
-    if (!mat) throw new AppError('关联物料不存在', 400);
+    if (!Number.isFinite(materialId)) throw new AppError('关联 PCB 无效', 400);
+    const mat = getDb()
+      .prepare('SELECT id, category FROM materials WHERE id = ?')
+      .get(materialId);
+    if (!mat) throw new AppError('关联 PCB 不存在', 400);
+    if (String(mat.category || '').toLowerCase() !== 'pcb') {
+      throw new AppError('关联物料必须是 PCB 空板，不能选成品 PCBA', 400);
+    }
   }
   const categoryRaw =
     body.category !== undefined && body.category !== null && String(body.category).trim() !== ''
@@ -174,21 +196,116 @@ function nextProductSerial(prefix) {
   return max + 1;
 }
 
-/**
- * 为产品建立/复用库存物料（同编码、分类成品 PCBA），贴回成品可入库
- */
-function ensureProductStockMaterial(data, { existingMaterialId = null } = {}) {
+function normalizeBoardKey(text) {
+  return String(text || '')
+    .toUpperCase()
+    .replace(/PCBA/g, '')
+    .replace(/PCB/g, '')
+    .replace(/成品/g, '')
+    .replace(/裸板/g, '')
+    .replace(/空板/g, '')
+    .replace(/已贴片/g, '')
+    .replace(/[\s\-_/\\().,，。·]/g, '')
+    .replace(/（/g, '')
+    .replace(/）/g, '')
+    .replace(/【/g, '')
+    .replace(/】/g, '')
+    .replace(/\[/g, '')
+    .replace(/\]/g, '');
+}
+
+function briefPcb(row, score = 0) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    materialCode: row.material_code,
+    materialName: row.material_name,
+    spec: row.spec,
+    package: row.package,
+    category: row.category,
+    score,
+  };
+}
+
+/** 按产品名称/型号找同名或相近的 PCB 空板 */
+export function findPcbCandidates({ productName, model, spec } = {}) {
+  const keys = [productName, model, spec]
+    .map(normalizeBoardKey)
+    .filter((k) => k.length >= 2);
+  if (!keys.length) return [];
   const db = getDb();
-  if (existingMaterialId) {
-    const mat = db.prepare('SELECT id FROM materials WHERE id = ?').get(Number(existingMaterialId));
-    if (mat) return Number(mat.id);
+  const pcbs = db
+    .prepare(
+      `SELECT * FROM materials
+       WHERE status = 1 AND LOWER(IFNULL(category, '')) = 'pcb'`
+    )
+    .all();
+  const scored = [];
+  for (const m of pcbs) {
+    const fields = [m.spec, m.material_name, m.material_code, m.package, m.remark]
+      .map(normalizeBoardKey)
+      .filter(Boolean);
+    let best = 0;
+    for (const k of keys) {
+      for (const f of fields) {
+        if (f === k) best = Math.max(best, 100);
+        else if (f.includes(k) || k.includes(f)) best = Math.max(best, 70);
+      }
+    }
+    if (best > 0) scored.push(briefPcb(m, best));
+  }
+  scored.sort((a, b) => b.score - a.score || String(a.materialCode).localeCompare(b.materialCode));
+  return scored;
+}
+
+export function pickUniquePcb(query = {}) {
+  const list = findPcbCandidates(query);
+  const exact = list.filter((x) => x.score >= 100);
+  if (exact.length === 1) return exact[0];
+  if (exact.length === 0 && list.length === 1 && list[0].score >= 70) return list[0];
+  return null;
+}
+
+export function suggestPcbMaterial(body = {}) {
+  const candidates = findPcbCandidates(body).slice(0, 8);
+  return {
+    material: pickUniquePcb(body),
+    candidates,
+  };
+}
+
+function resolvePcbMaterialId(data) {
+  if (data.materialId) return data.materialId;
+  return pickUniquePcb({
+    productName: data.productName,
+    model: data.model,
+    spec: data.spec,
+  })?.id || null;
+}
+
+/**
+ * 为产品建立/复用成品 PCBA 库存物料（同产品编码），贴回入库用。
+ * 不占用 PCB 空板物料。
+ */
+function ensurePcbaStockMaterial(data, { existingStockId = null } = {}) {
+  const db = getDb();
+  if (existingStockId) {
+    const mat = db
+      .prepare('SELECT id, category FROM materials WHERE id = ?')
+      .get(Number(existingStockId));
+    if (mat && String(mat.category || '').toLowerCase() === 'pcba') {
+      return Number(mat.id);
+    }
   }
 
   const code = String(data.productCode).trim();
   const existing = db
-    .prepare('SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?)')
+    .prepare('SELECT id, category FROM materials WHERE UPPER(material_code) = UPPER(?)')
     .get(code);
   if (existing) {
+    if (String(existing.category || '').toLowerCase() === 'pcb') {
+      return null;
+    }
     db.prepare(
       `UPDATE materials SET
          material_name = ?,
@@ -227,6 +344,57 @@ function ensureProductStockMaterial(data, { existingMaterialId = null } = {}) {
   return materialId;
 }
 
+/** 启动时：把误挂的 PCBA 挪到成品库存，并按名称补关联 PCB 空板 */
+export function relinkProductBoardMaterials() {
+  const db = getDb();
+  if (!db.prepare(`PRAGMA table_info(products)`).all().some((c) => c.name === 'stock_material_id')) {
+    return 0;
+  }
+  const products = db.prepare('SELECT * FROM products').all();
+  let linked = 0;
+  for (const p of products) {
+    let pcbId = p.material_id || null;
+    let stockId = p.stock_material_id || null;
+    if (pcbId) {
+      const mat = db.prepare('SELECT id, category FROM materials WHERE id = ?').get(pcbId);
+      if (mat && String(mat.category || '').toLowerCase() === 'pcba') {
+        if (!stockId) stockId = pcbId;
+        pcbId = null;
+      }
+    }
+    if (!pcbId) {
+      const hit = pickUniquePcb({
+        productName: p.product_name,
+        model: p.model,
+        spec: p.spec,
+      });
+      if (hit) {
+        pcbId = hit.id;
+        linked += 1;
+      }
+    }
+    if (!stockId) {
+      stockId = ensurePcbaStockMaterial(
+        {
+          productCode: p.product_code,
+          productName: p.product_name,
+          brand: p.brand,
+          unit: p.unit,
+          remark: p.remark,
+        },
+        { existingStockId: stockId }
+      );
+    }
+    if (pcbId !== p.material_id || stockId !== p.stock_material_id) {
+      db.prepare(
+        `UPDATE products SET material_id = ?, stock_material_id = ?,
+         updated_at = datetime('now', 'localtime') WHERE id = ?`
+      ).run(pcbId, stockId, p.id);
+    }
+  }
+  return linked;
+}
+
 export function createProduct(body) {
   const data = validateBody(body, true);
   const db = getDb();
@@ -237,14 +405,14 @@ export function createProduct(body) {
 
   db.exec('BEGIN');
   try {
-    const materialId = ensureProductStockMaterial(data, {
-      existingMaterialId: data.materialId,
-    });
+    const pcbId = resolvePcbMaterialId(data);
+    const stockId = ensurePcbaStockMaterial(data, {});
     const result = db
       .prepare(
         `INSERT INTO products (
-          product_code, category, product_name, model, spec, package, unit, brand, material_id, remark
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          product_code, category, product_name, model, spec, package, unit, brand,
+          material_id, stock_material_id, remark
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         data.productCode,
@@ -255,7 +423,8 @@ export function createProduct(body) {
         data.package,
         data.unit,
         data.brand,
-        materialId,
+        pcbId,
+        stockId,
         data.remark
       );
     const id = Number(result.lastInsertRowid);
@@ -284,7 +453,12 @@ export function updateProduct(id, body) {
       package: body.package !== undefined ? body.package : current.package,
       unit: body.unit !== undefined ? body.unit : current.unit,
       brand: body.brand !== undefined ? body.brand : current.brand,
-      materialId: body.materialId !== undefined ? body.materialId : current.material_id,
+      materialId:
+        body.materialId !== undefined
+          ? body.materialId
+          : isPcbMaterial(current.material_id)
+            ? current.material_id
+            : null,
       remark: body.remark !== undefined ? body.remark : current.remark,
     },
     true
@@ -297,29 +471,33 @@ export function updateProduct(id, body) {
   const db = getDb();
   db.exec('BEGIN');
   try {
-    const materialId = ensureProductStockMaterial(data, {
-      existingMaterialId: data.materialId || current.material_id,
+    const pcbId =
+      body.materialId !== undefined
+        ? data.materialId
+        : data.materialId || resolvePcbMaterialId(data);
+    const stockId = ensurePcbaStockMaterial(data, {
+      existingStockId: current.stock_material_id,
     });
-    // 编码变更时同步库存物料编码
+    // 编码变更时同步成品 PCBA 库存物料编码，不改 PCB 空板编码
     if (
-      materialId &&
+      stockId &&
       String(data.productCode).toUpperCase() !== String(current.product_code).toUpperCase()
     ) {
       const codeTaken = db
         .prepare(
           'SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?) AND id != ?'
         )
-        .get(data.productCode, materialId);
+        .get(data.productCode, stockId);
       if (codeTaken) throw new AppError('库存物料编码已被占用，无法改产品编码', 400);
       db.prepare(
         `UPDATE materials SET material_code = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
-      ).run(data.productCode, materialId);
+      ).run(data.productCode, stockId);
     }
 
     db.prepare(
       `UPDATE products SET
         product_code=?, category=?, product_name=?, model=?, spec=?, package=?,
-        unit=?, brand=?, material_id=?, remark=?,
+        unit=?, brand=?, material_id=?, stock_material_id=?, remark=?,
         updated_at=datetime('now','localtime')
        WHERE id=?`
     ).run(
@@ -331,7 +509,8 @@ export function updateProduct(id, body) {
       data.package,
       data.unit,
       data.brand,
-      materialId,
+      pcbId,
+      stockId,
       data.remark,
       Number(id)
     );

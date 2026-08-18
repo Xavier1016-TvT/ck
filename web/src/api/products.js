@@ -19,6 +19,13 @@ export function suggestProductCode(payload = {}) {
   });
 }
 
+export function suggestPcbMaterial(payload = {}) {
+  return request('/api/products/suggest-pcb', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function createProduct(body) {
   return request('/api/products', { method: 'POST', body: JSON.stringify(body) });
 }

@@ -4,7 +4,6 @@ import {
   Form,
   Input,
   Modal,
-  Popconfirm,
   Select,
   Space,
   Table,
@@ -24,11 +23,9 @@ import {
   checkMaterialCode,
   checkSimilarMaterial,
   createMaterial,
-  deleteMaterial,
   fetchMaterials,
   importMaterials,
   suggestMaterialCode,
-  updateMaterial,
 } from '../../api/materials';
 import { fetchCategories } from '../../api/meta';
 import { useAuth } from '../../auth/AuthContext';
@@ -59,13 +56,13 @@ function openCodeExistsModal({ code, material, input = {} }) {
             编码 <Text code>{code}</Text> 已被占用，编码是唯一 ID，不能重复新增。
           </Paragraph>
           <Paragraph type="secondary" style={{ marginBottom: 4 }}>
-            当前录入：型号 {input.spec || '-'}　品牌 {input.brand || '-'}　规格封装{' '}
+            当前录入：型号 {input.spec || '-'}　属性 {input.brand || '-'}　规格{' '}
             {input.package || '-'}　子分类 {input.subcategory || input.materialName || '-'}
           </Paragraph>
           <Paragraph style={{ marginBottom: 0 }}>
             已有档案：编码 <Text strong>{material?.materialCode || code}</Text>
-            　子分类 {material?.subcategory || material?.materialName || '-'}　型号 {material?.spec || '-'}　品牌{' '}
-            {material?.brand || '-'}　规格封装 {material?.package || '-'}
+            　子分类 {material?.subcategory || material?.materialName || '-'}　型号 {material?.spec || '-'}　属性{' '}
+            {material?.brand || '-'}　规格 {material?.package || '-'}
           </Paragraph>
         </div>
       ),
@@ -113,7 +110,7 @@ function openDuplicateDetectModal({ matchLevel, duplicates = [], similar = [], i
     };
 
     const instance = Modal.confirm({
-      title: isStrong ? '强重复提醒：型号+品牌+规格封装一致' : '发现相似物料（型号相近等）',
+      title: isStrong ? '强重复提醒：型号+属性+规格一致' : '发现相似物料（型号相近等）',
       width: 720,
       icon: null,
       closable: true,
@@ -122,11 +119,11 @@ function openDuplicateDetectModal({ matchLevel, duplicates = [], similar = [], i
         <div>
           <Paragraph type={isStrong ? 'danger' : 'warning'} style={{ marginBottom: 8 }}>
             {isStrong
-              ? '当前录入与已有档案在「型号 + 品牌 + 规格封装」上完全一致，建议使用已有编码，避免重复建档。'
+              ? '当前录入与已有档案在「型号 + 属性 + 规格」上完全一致，建议使用已有编码，避免重复建档。'
               : '当前录入的型号与已有档案相近（如 TPS7A7002 / TPS7A7002A），请核对后选择。'}
           </Paragraph>
           <Paragraph type="secondary" style={{ marginBottom: 8 }}>
-            当前录入：型号 {input.spec || '-'}　品牌 {input.brand || '-'}　规格封装{' '}
+            当前录入：型号 {input.spec || '-'}　属性 {input.brand || '-'}　规格{' '}
             {input.package || '-'}　子分类 {input.subcategory || input.materialName || '-'}
             {input.remark ? `　备注 ${input.remark}` : ''}
           </Paragraph>
@@ -147,8 +144,8 @@ function openDuplicateDetectModal({ matchLevel, duplicates = [], similar = [], i
               { title: '已有编码', dataIndex: 'materialCode', width: 110 },
               { title: '子分类', dataIndex: 'subcategory', width: 100, ellipsis: true, render: (v, r) => v || r.materialName || '-' },
               { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
-              { title: '品牌', dataIndex: 'brand', width: 90, ellipsis: true, render: (v) => v || '-' },
-              { title: '规格封装', dataIndex: 'package', width: 100, ellipsis: true, render: (v) => v || '-' },
+              { title: '属性', dataIndex: 'brand', width: 90, ellipsis: true, render: (v) => v || '-' },
+              { title: '规格', dataIndex: 'package', width: 100, ellipsis: true, render: (v) => v || '-' },
               { title: '原因', dataIndex: 'matchReason', width: 140, ellipsis: true },
             ]}
           />
@@ -228,7 +225,7 @@ function mapImportRow(row) {
     package: pick(r, ['规格封装', '封装', '规格', 'package']),
     category,
     subcategory: pick(r, ['子类', '子分类', 'subcategory']) || undefined,
-    brand: pick(r, ['品牌', '厂家', 'brand']) || undefined,
+    brand: pick(r, ['属性', '品牌', '厂家', 'brand']) || undefined,
     remark: pick(r, ['备注', 'remark']) || undefined,
   };
 }
@@ -250,7 +247,6 @@ export default function MaterialListPage() {
   });
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -330,39 +326,15 @@ export default function MaterialListPage() {
   }, []);
 
   function openCreate() {
-    setEditing(null);
     form.resetFields();
     setModalOpen(true);
   }
 
-  function openEdit(record) {
-    setEditing(record);
-    form.setFieldsValue({
-      materialCode: record.materialCode,
-      spec: record.spec,
-      package: record.package,
-      category: record.category,
-      subcategory: record.subcategory,
-      brand: record.brand,
-      remark: record.remark,
-    });
-    setModalOpen(true);
-  }
-
-  function applyExistingMaterial(hit, fallback = {}) {
-    if (!hit) return;
-    openEdit({
-      id: hit.id,
-      materialCode: hit.materialCode,
-      materialName: hit.materialName,
-      spec: hit.spec,
-      package: hit.package,
-      category: hit.category ?? fallback.category,
-      subcategory: hit.subcategory ?? fallback.subcategory,
-      brand: hit.brand,
-      remark: hit.remark,
-    });
-    message.info(`已选用已有编码 ${hit.materialCode}，可直接查看或修改该档案`);
+  function applyExistingMaterial(hit) {
+    if (!hit?.id) return;
+    setModalOpen(false);
+    openArchive(hit);
+    message.info(`已打开已有档案 ${hit.materialCode}`);
   }
 
   async function handleSuggestCode() {
@@ -375,10 +347,6 @@ export default function MaterialListPage() {
     }
     if (!subcategory) {
       message.warning('请先选择子分类');
-      return;
-    }
-    if (category !== 'mod' && (!brand || !String(brand).trim())) {
-      message.warning('请先填写品牌（编码规则：类别-品牌-流水号）');
       return;
     }
     setGeneratingCode(true);
@@ -411,15 +379,12 @@ export default function MaterialListPage() {
         materialName: values.subcategory,
       };
       const save = (forceConfirm = false) =>
-        editing
-          ? updateMaterial(editing.id, { ...payload, forceConfirm })
-          : createMaterial({ ...payload, forceConfirm });
+        createMaterial({ ...payload, forceConfirm });
 
       // 校验1：编码是否已存在
       try {
         const codeHit = await checkMaterialCode({
           materialCode: values.materialCode,
-          excludeId: editing?.id,
         });
         if (codeHit.exists) {
           const choice = await openCodeExistsModal({
@@ -428,7 +393,7 @@ export default function MaterialListPage() {
             input: inputSnap,
           });
           if (choice.action === 'use') {
-            applyExistingMaterial(choice.material || codeHit.material, values);
+            applyExistingMaterial(choice.material || codeHit.material);
             return;
           }
           return; // 修改当前信息
@@ -442,7 +407,7 @@ export default function MaterialListPage() {
       try {
         const check = await checkSimilarMaterial({
           ...values,
-          excludeId: editing?.id,
+          excludeId: undefined,
         });
         const hasHit = (check.duplicates?.length || 0) + (check.similar?.length || 0) > 0;
         if (hasHit) {
@@ -454,7 +419,7 @@ export default function MaterialListPage() {
           });
           if (choice.action === 'modify') return;
           if (choice.action === 'use') {
-            applyExistingMaterial(choice.material, values);
+            applyExistingMaterial(choice.material);
             return;
           }
           forceConfirm = true;
@@ -464,7 +429,15 @@ export default function MaterialListPage() {
       }
 
       try {
-        await save(forceConfirm);
+        const created = await save(forceConfirm);
+        message.success('已建档');
+        setModalOpen(false);
+        loadData({ page: 1 });
+        if (created?.id) {
+          setArchiveId(created.id);
+          setArchiveOpen(true);
+        }
+        return;
       } catch (err) {
         if (err.code === 40902 || err.data?.codeExists) {
           const choice = await openCodeExistsModal({
@@ -473,7 +446,7 @@ export default function MaterialListPage() {
             input: inputSnap,
           });
           if (choice.action === 'use') {
-            applyExistingMaterial(choice.material || err.data?.material, values);
+            applyExistingMaterial(choice.material || err.data?.material);
           }
           return;
         }
@@ -486,32 +459,26 @@ export default function MaterialListPage() {
           });
           if (choice.action === 'modify') return;
           if (choice.action === 'use') {
-            applyExistingMaterial(choice.material, values);
+            applyExistingMaterial(choice.material);
             return;
           }
-          await save(true);
+          const created = await save(true);
+          message.success('已建档');
+          setModalOpen(false);
+          loadData({ page: 1 });
+          if (created?.id) {
+            setArchiveId(created.id);
+            setArchiveOpen(true);
+          }
+          return;
         } else {
           throw err;
         }
       }
-      message.success(editing ? '保存成功' : '创建成功');
-      setModalOpen(false);
-      loadData({ page: editing ? page : 1 });
     } catch (err) {
       message.error(err.message || '保存失败');
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  async function handleDelete(record) {
-    try {
-      await deleteMaterial(record.id);
-      message.success(`已删除 ${record.materialCode}`);
-      setModalOpen(false);
-      loadData({ page });
-    } catch (err) {
-      message.error(err.message || '删除失败');
     }
   }
 
@@ -540,7 +507,7 @@ export default function MaterialListPage() {
         .filter((item) => item.materialCode && item.category && (item.subcategory || item.materialName));
 
       if (!items.length) {
-        message.error('未识别到有效行，请确认表头含：编码、分类、子分类、型号、规格封装');
+        message.error('未识别到有效行，请确认表头含：编码、分类、子分类、型号');
         return false;
       }
 
@@ -574,7 +541,7 @@ export default function MaterialListPage() {
                 {similarCount > 5 ? ' …' : ''}
               </Paragraph>
               <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                完全相同（型号+品牌+规格封装）的会直接失败拦截，不会入库。
+                完全相同（型号+属性+规格）的会直接失败拦截，不会入库。
               </Paragraph>
             </div>
           ),
@@ -602,7 +569,7 @@ export default function MaterialListPage() {
       ),
     },
     { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
-    { title: '规格封装', dataIndex: 'package', width: 110, ellipsis: true },
+    { title: '规格', dataIndex: 'package', width: 110, ellipsis: true, render: (v) => v || '-' },
     { title: '分类', dataIndex: 'categoryLabel', width: 110 },
     {
       title: '子分类',
@@ -611,7 +578,7 @@ export default function MaterialListPage() {
       render: (v) => v || '-',
     },
     {
-      title: '品牌',
+      title: '属性',
       dataIndex: 'brand',
       width: 100,
       ellipsis: true,
@@ -637,32 +604,12 @@ export default function MaterialListPage() {
     {
       title: '操作',
       key: 'action',
-      width: 180,
+      width: 80,
       fixed: 'right',
       render: (_, record) => (
-        <Space size={0}>
-          <Button type="link" size="small" onClick={() => openArchive(record)}>
-            档案
-          </Button>
-          {canEdit ? (
-            <>
-              <Button type="link" size="small" onClick={() => openEdit(record)}>
-                编辑
-              </Button>
-              <Popconfirm
-                title={`确定删除编码 ${record.materialCode}？`}
-                description="有库存或业务单据时无法删除"
-                okText="删除"
-                okButtonProps={{ danger: true }}
-                onConfirm={() => handleDelete(record)}
-              >
-                <Button type="link" size="small" danger>
-                  删除
-                </Button>
-              </Popconfirm>
-            </>
-          ) : null}
-        </Space>
+        <Button type="link" size="small" onClick={() => openArchive(record)}>
+          档案
+        </Button>
       ),
     },
   ];
@@ -700,7 +647,7 @@ export default function MaterialListPage() {
       <Space wrap style={{ marginBottom: 12 }}>
         <Input
           allowClear
-          placeholder="搜索编码 / 型号 / 规格封装 / 子分类"
+          placeholder="搜索编码 / 型号 / 规格 / 子分类"
           style={{ width: 320 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
@@ -741,8 +688,8 @@ export default function MaterialListPage() {
       </Space>
       <div style={{ marginBottom: 12 }}>
         <Text type="secondary">
-          新建编码建议：类别-品牌-流水（如 IC-TI-000001）。导入仍支持对照表旧 6 位号。
-          已存在编码会跳过/拦截；型号+品牌+规格封装相同或型号相近会弹窗核对。
+          新建编码：分类+型号即可生成（如 PCB-000001）。填了属性则为 类别-属性-流水。
+          规格、属性选填。图片、用途、外观等在「档案」里补。
         </Text>
       </div>
 
@@ -768,37 +715,20 @@ export default function MaterialListPage() {
       />
 
       <Modal
-        title={editing ? '编辑物料' : '新建物料'}
+        title="新建物料"
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
         confirmLoading={submitting}
         destroyOnHidden
         width={720}
-        footer={[
-          editing && canEdit ? (
-            <Popconfirm
-              key="delete"
-              title={`确定删除编码 ${editing.materialCode}？`}
-              description="有库存或业务单据时无法删除"
-              okText="删除"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => handleDelete(editing)}
-            >
-              <Button danger>删除</Button>
-            </Popconfirm>
-          ) : null,
-          <Button key="cancel" onClick={() => setModalOpen(false)}>
-            取消
-          </Button>,
-          <Button key="ok" type="primary" loading={submitting} onClick={handleSubmit}>
-            确定
-          </Button>,
-        ].filter(Boolean)}
+        onOk={handleSubmit}
+        okText="建档"
+        cancelText="取消"
       >
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-            必填：编码、型号、规格封装、子分类。名称已取消（与子分类相同）。半成品/MOD 建议码如
-            MD0001；其它类可为类别-品牌-流水（如 IC-TI-000001）。
+            必填：分类、子分类、型号、编码。规格和属性选填（PCB 通常没有规格）。
+            建档后打开档案，补名称、图片、用途等。
           </Text>
 
           <Space size="middle" style={{ display: 'flex' }} align="start">
@@ -814,6 +744,8 @@ export default function MaterialListPage() {
                 onChange={(v) => {
                   form.setFieldValue('subcategory', undefined);
                   if (v === 'mod') form.setFieldValue('subcategory', 'MOD');
+                  if (v === 'pcb') form.setFieldValue('subcategory', '裸板');
+                  if (v === 'pcba') form.setFieldValue('subcategory', '已贴片');
                 }}
               />
             </Form.Item>
@@ -831,30 +763,26 @@ export default function MaterialListPage() {
             </Form.Item>
           </Space>
 
-          <Form.Item name="brand" label="品牌">
-            <Input placeholder="可选；非半成品自动生成编码时需要" />
-          </Form.Item>
-
           <Form.Item
             name="spec"
             label="型号"
             rules={[{ required: true, message: '请输入型号' }]}
           >
-            <Input placeholder="如：TPS7A7002 / 10K 1%" />
+            <Input placeholder="如：TPS7A7002 / 板名" />
           </Form.Item>
 
-          <Form.Item
-            name="package"
-            label="规格封装"
-            rules={[{ required: true, message: '请输入规格封装' }]}
-          >
-            <Input placeholder="如：0402 / SOT-23" />
+          <Form.Item name="package" label="规格">
+            <Input placeholder="可选，如：0402 / SOT-23。PCB 可留空" />
+          </Form.Item>
+
+          <Form.Item name="brand" label="属性">
+            <Input placeholder="可选。填写后编码可为 IC-TI-000001" />
           </Form.Item>
 
           <Form.Item
             label="编码（唯一 ID）"
             required
-            extra={!editing ? '可采用系统建议编码，也可手动修改' : undefined}
+            extra="可采用系统建议编码，也可手动修改"
           >
             <Space.Compact style={{ width: '100%' }}>
               <Form.Item
@@ -862,23 +790,17 @@ export default function MaterialListPage() {
                 noStyle
                 rules={[{ required: true, message: '请生成或输入编码' }]}
               >
-                <Input placeholder="如 MD0001 / IC-TI-000001" />
+                <Input placeholder="如 PCB-000001 / IC-TI-000001" />
               </Form.Item>
-              {!editing ? (
-                <Button
-                  type="primary"
-                  icon={<ThunderboltOutlined />}
-                  loading={generatingCode}
-                  onClick={handleSuggestCode}
-                >
-                  自动生成编码
-                </Button>
-              ) : null}
+              <Button
+                type="primary"
+                icon={<ThunderboltOutlined />}
+                loading={generatingCode}
+                onClick={handleSuggestCode}
+              >
+                自动生成编码
+              </Button>
             </Space.Compact>
-          </Form.Item>
-
-          <Form.Item name="remark" label="备注 / 描述">
-            <Input.TextArea rows={2} />
           </Form.Item>
         </Form>
       </Modal>
@@ -891,6 +813,11 @@ export default function MaterialListPage() {
           setArchiveId(null);
         }}
         onSaved={() => loadData()}
+        onDeleted={() => {
+          setArchiveOpen(false);
+          setArchiveId(null);
+          loadData();
+        }}
       />
     </div>
   );

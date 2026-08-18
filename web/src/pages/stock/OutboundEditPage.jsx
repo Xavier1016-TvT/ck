@@ -257,7 +257,7 @@ export default function OutboundEditPage() {
           {
             title: '选择物料',
             dataIndex: 'materialId',
-            width: 260,
+            width: 150,
             render: (v, row, index) => (
               <MaterialSelect
                 value={v}

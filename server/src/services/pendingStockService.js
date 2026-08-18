@@ -1,7 +1,7 @@
 import { getDb } from '../db/index.js';
 import { listPurchasePending } from './purchaseService.js';
 
-/** 生产待入库：贴回未入库，且产品已关联 PCBA 物料 */
+/** 生产待入库：贴回未入库，且产品已关联成品 PCBA 库存物料 */
 export function listProductionPending(query = {}) {
   const q = String(query.q || '').trim();
   const params = [];
@@ -20,7 +20,7 @@ export function listProductionPending(query = {}) {
        FROM work_order_shipments s
        JOIN work_orders wo ON wo.id = s.work_order_id
        JOIN products p ON p.id = wo.product_id
-       JOIN materials m ON m.id = p.material_id
+       JOIN materials m ON m.id = COALESCE(p.stock_material_id, p.material_id)
        LEFT JOIN inventory inv ON inv.material_id = m.id
        WHERE s.stocked = 0 ${filter}
        GROUP BY m.id

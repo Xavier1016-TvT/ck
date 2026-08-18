@@ -16,6 +16,7 @@ import {
   PlusOutlined,
   ExportOutlined,
   UploadOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -280,12 +281,27 @@ export default function InventoryPage() {
 
   return (
     <div>
-      <Title level={3} style={{ marginTop: 0 }}>
-        库存总览
-      </Title>
-      <Paragraph type="secondary" style={{ marginBottom: 12 }}>
-        只显示当前数量大于 0 的物料。出库按 FIFO（先进先出）自动扣批次；可点「批次」查看明细。
-      </Paragraph>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          gap: 16,
+          marginBottom: 8,
+        }}
+      >
+        <div>
+          <Title level={3} style={{ marginTop: 0, marginBottom: 8 }}>
+            库存总览
+          </Title>
+          <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            只显示当前数量大于 0 的物料。出库按 FIFO（先进先出）自动扣批次；可点「批次」查看明细。
+          </Paragraph>
+        </div>
+        <Button icon={<UnorderedListOutlined />} onClick={() => navigate('/stock-transactions')}>
+          库存流水
+        </Button>
+      </div>
 
       <Space wrap style={{ marginBottom: 8 }} align="center">
         <Input

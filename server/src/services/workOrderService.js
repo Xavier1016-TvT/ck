@@ -3,6 +3,8 @@ import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
 import * as inboundService from './inboundService.js';
 
+const PCB_SNAPSHOT_REMARK = '产品关联PCB空板';
+
 const STATUS_LABEL = {
   draft: '未下单',
   preparing: '备料中',
@@ -63,6 +65,7 @@ function loadShipments(workOrderId) {
 }
 
 export function computeMatch(workOrderId) {
+  ensurePcbSnapshotLine(workOrderId);
   const snap = loadSnapshot(workOrderId);
   const db = getDb();
   let shortageCount = 0;
@@ -91,6 +94,7 @@ export function computeMatch(workOrderId) {
       shortageQty: shortage,
       designator: it.designator,
       unmatched: !it.material_id,
+      isPcb: it.remark === PCB_SNAPSHOT_REMARK || String(it.designator || '').toUpperCase() === 'PCB',
     };
   });
   const materialReady = lines.length === 0 ? '未知' : shortageCount === 0 ? '料齐' : '备料中';
@@ -106,7 +110,9 @@ function mapOrder(row, extra = {}) {
     productId: row.product_id,
     productCode: row.product_code,
     productName: row.product_name,
-    materialId: row.material_id,
+    pcbMaterialId: row.pcb_material_id,
+    stockMaterialId: row.stock_material_id,
+    materialId: row.stock_material_id,
     bomId: row.bom_id,
     bomName: row.bom_name,
     bomVersion: row.bom_version,
@@ -128,7 +134,8 @@ function mapOrder(row, extra = {}) {
 function getOrderRow(id) {
   return getDb()
     .prepare(
-      `SELECT wo.*, p.product_code, p.product_name, p.material_id,
+      `SELECT wo.*, p.product_code, p.product_name,
+              p.material_id AS pcb_material_id, p.stock_material_id,
               b.bom_name, b.version AS bom_version
        FROM work_orders wo
        JOIN products p ON p.id = wo.product_id
@@ -167,7 +174,8 @@ export function listWorkOrders(query = {}) {
     .get(...params).cnt;
   const rows = db
     .prepare(
-      `SELECT wo.*, p.product_code, p.product_name, p.material_id,
+      `SELECT wo.*, p.product_code, p.product_name,
+              p.material_id AS pcb_material_id, p.stock_material_id,
               b.bom_name, b.version AS bom_version
        FROM work_orders wo
        JOIN products p ON p.id = wo.product_id
@@ -255,6 +263,58 @@ function insertSnapshotFromBom(workOrderId, bomId, planQty) {
       it.remark
     );
   }
+  ensurePcbSnapshotLine(workOrderId);
+}
+
+function ensurePcbSnapshotLine(workOrderId) {
+  const db = getDb();
+  const wo = db
+    .prepare(
+      `SELECT wo.plan_qty, wo.status, p.material_id AS pcb_material_id
+       FROM work_orders wo
+       JOIN products p ON p.id = wo.product_id
+       WHERE wo.id = ?`
+    )
+    .get(Number(workOrderId));
+  if (!wo?.pcb_material_id) return;
+  if (wo.status === 'closed') return;
+
+  const exists = db
+    .prepare(
+      `SELECT id FROM work_order_bom_snapshot
+       WHERE work_order_id = ? AND material_id = ?`
+    )
+    .get(Number(workOrderId), wo.pcb_material_id);
+  if (exists) return;
+
+  const mat = db.prepare('SELECT * FROM materials WHERE id = ?').get(wo.pcb_material_id);
+  if (!mat || String(mat.category || '').toLowerCase() !== 'pcb') return;
+
+  const maxLine =
+    db
+      .prepare(
+        `SELECT IFNULL(MAX(line_no), 0) AS n FROM work_order_bom_snapshot WHERE work_order_id = ?`
+      )
+      .get(Number(workOrderId))?.n || 0;
+  const planQty = Number(wo.plan_qty);
+  db.prepare(
+    `INSERT INTO work_order_bom_snapshot (
+      work_order_id, line_no, material_id, material_code, material_name, spec, package,
+      qty_per, required_qty, designator, remark
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    Number(workOrderId),
+    maxLine + 1,
+    mat.id,
+    mat.material_code,
+    mat.material_name || null,
+    mat.spec || null,
+    mat.package || null,
+    1,
+    planQty,
+    'PCB',
+    PCB_SNAPSHOT_REMARK
+  );
 }
 
 export function createWorkOrder(body, userId) {
@@ -266,6 +326,15 @@ export function createWorkOrder(body, userId) {
   const db = getDb();
   const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   if (!product || product.status !== 1) throw new AppError('产品无效或已停用', 400);
+  const pcb = product.material_id
+    ? db.prepare('SELECT id, category FROM materials WHERE id = ?').get(product.material_id)
+    : null;
+  if (!pcb || String(pcb.category || '').toLowerCase() !== 'pcb') {
+    throw new AppError(
+      '该产品尚未关联 PCB 空板。请先在产品档案选择同名/相近的空板，再下生产单（BOM 通常不含 PCB）',
+      400
+    );
+  }
 
   let bomId = body.bomId != null && body.bomId !== '' ? Number(body.bomId) : null;
   if (!bomId) {
@@ -507,9 +576,9 @@ export function stockShipment(workOrderId, shipmentId, userId) {
   const db = getDb();
   const wo = getOrderRow(workOrderId);
   if (!wo) throw new AppError('生产单不存在', 404);
-  if (!wo.material_id) {
+  if (!wo.stock_material_id) {
     throw new AppError(
-      '产品未关联库存物料，无法成品入库。请打开产品档案保存一次以自动生成成品库存编码',
+      '产品尚未生成成品 PCBA 库存编码，无法入库。请打开产品档案保存一次',
       400
     );
   }
@@ -525,7 +594,7 @@ export function stockShipment(workOrderId, shipmentId, userId) {
       warehouseRemark: `生产贴回入库 ${wo.order_no}`,
       items: [
         {
-          materialId: wo.material_id,
+          materialId: wo.stock_material_id,
           quantity: ship.quantity,
           lotNo: `${wo.order_no}-${ship.id}`,
           remark: ship.remark || '生产待入库转正',

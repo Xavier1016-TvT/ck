@@ -15,6 +15,24 @@ router.post('/suggest-code', authorize('admin', 'warehouse'), (req, res, next) =
   }
 });
 
+/** POST /api/products/suggest-pcb —— 按产品名称匹配 PCB 空板 */
+router.post('/suggest-pcb', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, productService.suggestPcbMaterial(req.body || {}));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** POST /api/products/suggest-pcb —— 按产品名称匹配 PCB 空板 */
+router.post('/suggest-pcb', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, productService.suggestPcbMaterial(req.body || {}));
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.get('/', (req, res, next) => {
   try {
     return ok(res, productService.listProducts(req.query));
