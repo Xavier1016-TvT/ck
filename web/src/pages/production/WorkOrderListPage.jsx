@@ -7,12 +7,12 @@ import {
   Modal,
   Select,
   Space,
-  Table,
   Tag,
   Typography,
   message,
 } from 'antd';
 import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import Table from '../../components/StickyTable';
 import { useNavigate } from 'react-router-dom';
 import { createWorkOrder, fetchWorkOrders } from '../../api/workOrders';
 import { fetchProducts } from '../../api/products';
@@ -207,7 +207,9 @@ export default function WorkOrderListPage() {
               allowClear
               options={boms.map((b) => ({
                 value: b.id,
-                label: `${b.bomName} / ${b.version}`,
+                label: `${b.bomName} / ${b.version}${
+                  b.createdAt ? `（${String(b.createdAt).slice(0, 10)}）` : ''
+                }`,
               }))}
             />
           </Form.Item>

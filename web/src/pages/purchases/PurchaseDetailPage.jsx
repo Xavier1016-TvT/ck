@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, Form, Input, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Form, Input, Space, Tag, Typography, message } from 'antd';
+import Table from '../../components/StickyTable';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   fetchPurchase,

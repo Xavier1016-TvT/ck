@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, Form, Input, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Form, Input, Select, Space, Tag, Typography, message } from 'antd';
+import Table from '../../components/StickyTable';
 import { useNavigate, useParams } from 'react-router-dom';
 import { fetchBom, updateBom } from '../../api/boms';
+import { fetchProducts } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
@@ -12,6 +14,7 @@ export default function BomDetailPage() {
   const { user } = useAuth();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [bom, setBom] = useState(null);
+  const [products, setProducts] = useState([]);
   const [form] = Form.useForm();
 
   async function load() {
@@ -21,7 +24,7 @@ export default function BomDetailPage() {
       form.setFieldsValue({
         bomName: data.bomName,
         version: data.version,
-        productId: data.productId,
+        productId: data.productId || undefined,
         remark: data.remark,
       });
     } catch (e) {
@@ -31,6 +34,9 @@ export default function BomDetailPage() {
 
   useEffect(() => {
     load();
+    fetchProducts({ page: 1, pageSize: 100 })
+      .then((d) => setProducts(d.list || []))
+      .catch(() => {});
   }, [id]);
 
   if (!bom) return null;
@@ -39,6 +45,24 @@ export default function BomDetailPage() {
     <div>
       <Space style={{ marginBottom: 12 }}>
         <Button onClick={() => navigate('/boms')}>返回列表</Button>
+        {canEdit ? (
+          <Button
+            onClick={() =>
+              navigate('/boms', {
+                state: {
+                  reimport: {
+                    id: bom.id,
+                    bomName: bom.bomName,
+                    version: bom.version,
+                    productId: bom.productId,
+                  },
+                },
+              })
+            }
+          >
+            重新导入
+          </Button>
+        ) : null}
         <Title level={3} style={{ margin: 0 }}>
           {bom.bomName} / {bom.version}
         </Title>
@@ -46,7 +70,8 @@ export default function BomDetailPage() {
       </Space>
       <Card size="small" style={{ marginBottom: 16 }}>
         <Text>
-          产品：{bom.productCode || '-'} {bom.productName || ''}　源文件：
+          产品：{bom.productCode || '未绑定'} {bom.productName || ''}　录入：
+          {bom.createdAt ? String(bom.createdAt).slice(0, 16) : '-'}　源文件：
           {bom.sourceFileName || '-'}
           {bom.sourceFilePath ? (
             <>
@@ -64,7 +89,10 @@ export default function BomDetailPage() {
             style={{ marginTop: 12 }}
             onFinish={async (values) => {
               try {
-                const updated = await updateBom(id, values);
+                const updated = await updateBom(id, {
+                  ...values,
+                  productId: values.productId || null,
+                });
                 setBom(updated);
                 message.success('已保存');
               } catch (e) {
@@ -78,11 +106,21 @@ export default function BomDetailPage() {
             <Form.Item name="version" label="版本">
               <Input style={{ width: 100 }} />
             </Form.Item>
-            <Form.Item name="productId" label="产品ID">
-              <Input style={{ width: 100 }} />
+            <Form.Item name="productId" label="关联产品">
+              <Select
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择产品档案"
+                style={{ width: 280 }}
+                options={products.map((p) => ({
+                  value: p.id,
+                  label: `${p.productCode} ${p.productName || ''}`,
+                }))}
+              />
             </Form.Item>
             <Button type="primary" htmlType="submit">
-              保存头信息
+              保存
             </Button>
           </Form>
         ) : null}
@@ -110,3 +148,4 @@ export default function BomDetailPage() {
     </div>
   );
 }
+

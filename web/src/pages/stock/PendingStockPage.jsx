@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Input, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Input, Space, Tag, Typography, message } from 'antd';
+import Table from '../../components/StickyTable';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { Navigate, useParams } from 'react-router-dom';
 import { fetchPendingStock } from '../../api/pendingStock';

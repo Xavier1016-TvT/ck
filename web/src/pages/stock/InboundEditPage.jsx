@@ -7,13 +7,14 @@ import {
   Popconfirm,
   Select,
   Space,
-  Table,
   Typography,
   message,
 } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import MaterialSelect from '../../components/MaterialSelect';
+import LocationRemarkInput from '../../components/LocationRemarkInput';
+import Table from '../../components/StickyTable';
 import {
   confirmInbound,
   createInbound,
@@ -35,6 +36,7 @@ function emptyRow(key = Date.now()) {
     supplierName: '',
     brand: '',
     expressNo: '',
+    locationRemark: '',
     remark: '',
   };
 }
@@ -85,6 +87,7 @@ export default function InboundEditPage() {
             supplierName: it.supplierName || '',
             brand: it.brand || '',
             expressNo: it.expressNo || '',
+            locationRemark: it.locationRemark || '',
             remark: it.remark || '',
           }))
         );
@@ -119,6 +122,7 @@ export default function InboundEditPage() {
         supplierName: it.supplierName,
         brand: it.brand,
         expressNo: it.expressNo,
+        locationRemark: it.locationRemark || values.warehouseRemark,
         remark: it.remark,
       })),
     };
@@ -242,6 +246,20 @@ export default function InboundEditPage() {
         ),
     },
     {
+      title: '库位备注',
+      dataIndex: 'locationRemark',
+      width: 150,
+      render: (v, row, index) =>
+        readonly ? (
+          v || '-'
+        ) : (
+          <LocationRemarkInput
+            value={v}
+            onChange={(val) => patchRow(index, { locationRemark: val })}
+          />
+        ),
+    },
+    {
       title: '备注',
       dataIndex: 'remark',
       width: 160,
@@ -309,8 +327,8 @@ export default function InboundEditPage() {
             ]}
           />
         </Form.Item>
-        <Form.Item name="warehouseRemark" label="备注">
-          <Input style={{ width: 220 }} />
+        <Form.Item name="warehouseRemark" label="库位备注">
+          <LocationRemarkInput style={{ width: 200 }} />
         </Form.Item>
       </Form>
 
@@ -320,7 +338,7 @@ export default function InboundEditPage() {
         pagination={false}
         columns={columns}
         dataSource={items}
-        scroll={{ x: 1500 }}
+        scroll={{ x: 1680 }}
         footer={
           readonly
             ? undefined

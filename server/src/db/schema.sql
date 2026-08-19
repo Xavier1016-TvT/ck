@@ -52,12 +52,16 @@ CREATE TABLE IF NOT EXISTS inbound_orders (
   inbound_type TEXT NOT NULL CHECK (inbound_type IN ('purchase', 'return', 'other')),
   supplier_name TEXT,  -- 兼容旧数据；新单供应商写在明细
   warehouse_remark TEXT,
+  ref_inbound_order_id INTEGER,  -- 补录关联的原入库单
+  ref_outbound_order_id INTEGER, -- 冲减关联的原出库单
+  correction_type TEXT CHECK (correction_type IN ('add', 'cut')),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed', 'cancelled')),
   operator_id INTEGER,
   confirmed_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  FOREIGN KEY (operator_id) REFERENCES users(id)
+  FOREIGN KEY (operator_id) REFERENCES users(id),
+  FOREIGN KEY (ref_inbound_order_id) REFERENCES inbound_orders(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_inbound_status ON inbound_orders(status);
@@ -72,9 +76,13 @@ CREATE TABLE IF NOT EXISTS inbound_items (
   supplier_name TEXT,  -- 供应商（明细）
   brand TEXT,          -- 品牌（明细）
   express_no TEXT,     -- 快递单号（明细）
+  location_remark TEXT, -- 库位备注，如 A区 / A-01-03
+  ref_inbound_item_id INTEGER,  -- 补录关联的原入库明细
+  ref_outbound_item_id INTEGER, -- 冲减关联的原出库明细
   remark TEXT,
   FOREIGN KEY (inbound_order_id) REFERENCES inbound_orders(id) ON DELETE CASCADE,
-  FOREIGN KEY (material_id) REFERENCES materials(id)
+  FOREIGN KEY (material_id) REFERENCES materials(id),
+  FOREIGN KEY (ref_inbound_item_id) REFERENCES inbound_items(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_inbound_items_order ON inbound_items(inbound_order_id);
@@ -107,12 +115,17 @@ CREATE TABLE IF NOT EXISTS outbound_orders (
   express_no TEXT,     -- 快递单号
   brand TEXT,          -- 兼容旧数据：整单品牌（新单请用明细 brand）
   warehouse_remark TEXT,
+  ref_inbound_order_id INTEGER,  -- 冲减关联的原入库单
+  ref_outbound_order_id INTEGER, -- 补录关联的原出库单
+  correction_type TEXT CHECK (correction_type IN ('add', 'cut')),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed', 'cancelled')),
   operator_id INTEGER,
   confirmed_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-  FOREIGN KEY (operator_id) REFERENCES users(id)
+  FOREIGN KEY (operator_id) REFERENCES users(id),
+  FOREIGN KEY (ref_inbound_order_id) REFERENCES inbound_orders(id),
+  FOREIGN KEY (ref_outbound_order_id) REFERENCES outbound_orders(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbound_status ON outbound_orders(status);
@@ -126,6 +139,8 @@ CREATE TABLE IF NOT EXISTS outbound_items (
   lot_no TEXT,
   batch_id INTEGER,          -- 指定批次；空则确认时 FIFO
   brand TEXT,                -- 品牌（明细，每料可不同）
+  ref_inbound_item_id INTEGER,  -- 冲减关联的原入库明细
+  ref_outbound_item_id INTEGER, -- 补录关联的原出库明细
   remark TEXT,
   FOREIGN KEY (outbound_order_id) REFERENCES outbound_orders(id) ON DELETE CASCADE,
   FOREIGN KEY (material_id) REFERENCES materials(id),
@@ -173,6 +188,7 @@ CREATE TABLE IF NOT EXISTS adjust_items (
   book_quantity REAL NOT NULL,   -- 账面数量（开单时快照）
   actual_quantity REAL NOT NULL, -- 实盘数量
   -- diff = actual - book；确认时按此差额改库存
+  location_remark TEXT, -- 库位备注，如 A区 / A-01-03
   remark TEXT,
   FOREIGN KEY (adjust_order_id) REFERENCES adjust_orders(id) ON DELETE CASCADE,
   FOREIGN KEY (material_id) REFERENCES materials(id)

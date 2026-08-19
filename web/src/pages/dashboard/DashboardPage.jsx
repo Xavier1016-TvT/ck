@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, Col, Row, Steps, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Col, Row, Steps, Tag, Typography, message } from 'antd';
+import Table from '../../components/StickyTable';
 import { useNavigate } from 'react-router-dom';
 import { fetchDashboard } from '../../api/dashboard';
 

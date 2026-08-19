@@ -23,6 +23,7 @@ function mapProduct(row, knowledge = null) {
     materialSpec: row.pcb_spec || null,
     stockMaterialId: row.stock_material_id || null,
     stockMaterialCode: row.stock_material_code || null,
+    stockImagePath: row.stock_image_path || null,
     remark: row.remark,
     status: row.status,
     createdAt: row.created_at,
@@ -80,10 +81,12 @@ export function listProducts(query = {}) {
       `SELECT p.*,
               pcb.material_code AS material_code,
               pcb.spec AS pcb_spec,
-              stock.material_code AS stock_material_code
+              stock.material_code AS stock_material_code,
+              kn.image_path AS stock_image_path
        FROM products p
        LEFT JOIN materials pcb ON pcb.id = p.material_id
        LEFT JOIN materials stock ON stock.id = p.stock_material_id
+       LEFT JOIN material_knowledge kn ON kn.material_id = p.stock_material_id
        ${whereSql}
        ORDER BY p.product_code ASC
        LIMIT ? OFFSET ?`
@@ -103,10 +106,12 @@ export function getProduct(id) {
       `SELECT p.*,
               pcb.material_code AS material_code,
               pcb.spec AS pcb_spec,
-              stock.material_code AS stock_material_code
+              stock.material_code AS stock_material_code,
+              kn.image_path AS stock_image_path
        FROM products p
        LEFT JOIN materials pcb ON pcb.id = p.material_id
        LEFT JOIN materials stock ON stock.id = p.stock_material_id
+       LEFT JOIN material_knowledge kn ON kn.material_id = p.stock_material_id
        WHERE p.id = ?`
     )
     .get(Number(id));

@@ -512,7 +512,8 @@ export function listBatchesByMaterial(materialId, { includeClosed = false } = {}
               ) AS inbound_remark,
               ii.supplier_name AS inbound_supplier,
               ii.brand AS inbound_brand,
-              ii.express_no AS inbound_express_no
+              ii.express_no AS inbound_express_no,
+              ii.location_remark AS inbound_location_remark
        FROM inventory_batches b
        JOIN materials m ON m.id = b.material_id
        LEFT JOIN inbound_items ii ON ii.id = b.inbound_item_id
@@ -535,6 +536,7 @@ export function listBatchesByMaterial(materialId, { includeClosed = false } = {}
     inboundSupplier: r.inbound_supplier || null,
     inboundBrand: r.inbound_brand || null,
     inboundExpressNo: r.inbound_express_no || null,
+    locationRemark: r.inbound_location_remark || null,
     sourceType: r.source_type,
     status: r.status,
     createdAt: r.created_at,

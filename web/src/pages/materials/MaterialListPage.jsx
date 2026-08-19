@@ -6,11 +6,11 @@ import {
   Modal,
   Select,
   Space,
-  Table,
   Typography,
   Upload,
   message,
 } from 'antd';
+import Table from '../../components/StickyTable';
 import {
   PlusOutlined,
   ReloadOutlined,
@@ -24,11 +24,17 @@ import {
   checkSimilarMaterial,
   createMaterial,
   fetchMaterials,
+  fetchMaterialFilterOptions,
   importMaterials,
   suggestMaterialCode,
 } from '../../api/materials';
 import { fetchCategories } from '../../api/meta';
 import { useAuth } from '../../auth/AuthContext';
+import { packOptionsForSubcategory } from '../../constants/materialCodePack';
+import {
+  normalizeFilterValues,
+  optionColumnFilterProps,
+} from '../../components/optionColumnFilter';
 import MaterialArchiveModal from './MaterialArchiveModal';
 
 const { Title, Text, Paragraph } = Typography;
@@ -131,6 +137,7 @@ function openDuplicateDetectModal({ matchLevel, duplicates = [], similar = [], i
             size="small"
             rowKey="id"
             pagination={false}
+            sticky={false}
             scroll={{ y: 240 }}
             dataSource={hits}
             rowSelection={{
@@ -244,6 +251,16 @@ export default function MaterialListPage() {
   const [filters, setFilters] = useState({
     q: '',
     category: undefined,
+    spec: undefined,
+    package: undefined,
+    subcategory: undefined,
+    brand: undefined,
+  });
+  const [columnOptions, setColumnOptions] = useState({
+    packages: [],
+    specs: [],
+    subcategories: [],
+    brands: [],
   });
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -283,6 +300,8 @@ export default function MaterialListPage() {
   }, [categories]);
 
   const watchCategory = Form.useWatch('category', form);
+  const watchSubcategory = Form.useWatch('subcategory', form);
+  const packOptions = packOptionsForSubcategory(watchSubcategory);
   const subcategoryOptions = useMemo(() => {
     const cat = categories.find((c) => c.code === watchCategory);
     return (cat?.children || []).map((name) => ({ value: name, label: name }));
@@ -293,6 +312,20 @@ export default function MaterialListPage() {
       .then(setCategories)
       .catch((err) => message.error(err.message || '加载分类失败'));
   }, []);
+
+  async function loadFilterOptions(category) {
+    try {
+      const data = await fetchMaterialFilterOptions({ category });
+      setColumnOptions({
+        packages: data.packages || [],
+        specs: data.specs || [],
+        subcategories: data.subcategories || [],
+        brands: data.brands || [],
+      });
+    } catch {
+      /* ignore */
+    }
+  }
 
   async function loadData(next = {}) {
     const p = next.page ?? page;
@@ -306,6 +339,10 @@ export default function MaterialListPage() {
         pageSize: ps,
         q: f.q,
         category: f.category,
+        spec: f.spec,
+        package: f.package,
+        subcategory: f.subcategory,
+        brand: f.brand,
         sort: s,
       });
       setList(data.list);
@@ -322,6 +359,7 @@ export default function MaterialListPage() {
 
   useEffect(() => {
     loadData();
+    loadFilterOptions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -340,7 +378,7 @@ export default function MaterialListPage() {
   async function handleSuggestCode() {
     const category = form.getFieldValue('category');
     const subcategory = form.getFieldValue('subcategory');
-    const brand = form.getFieldValue('brand');
+    const pack = form.getFieldValue('pack');
     if (!category) {
       message.warning('请先选择分类');
       return;
@@ -349,9 +387,13 @@ export default function MaterialListPage() {
       message.warning('请先选择子分类');
       return;
     }
+    if (packOptionsForSubcategory(subcategory) && !pack) {
+      message.warning('请先选择包装（小盘/大盘/托盘）');
+      return;
+    }
     setGeneratingCode(true);
     try {
-      const data = await suggestMaterialCode({ category, subcategory, brand });
+      const data = await suggestMaterialCode({ category, subcategory, pack });
       form.setFieldsValue({ materialCode: data.materialCode });
       message.success(`已生成建议编码 ${data.materialCode}，可直接采用或手动修改`);
     } catch (err) {
@@ -568,13 +610,39 @@ export default function MaterialListPage() {
         </Button>
       ),
     },
-    { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
-    { title: '规格', dataIndex: 'package', width: 110, ellipsis: true, render: (v) => v || '-' },
-    { title: '分类', dataIndex: 'categoryLabel', width: 110 },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 140,
+      ellipsis: true,
+      ...optionColumnFilterProps({ options: columnOptions.specs }),
+      filteredValue: filters.spec || null,
+    },
+    {
+      title: '规格',
+      dataIndex: 'package',
+      width: 110,
+      ellipsis: true,
+      ...optionColumnFilterProps({ options: columnOptions.packages }),
+      filteredValue: filters.package || null,
+      render: (v) => v || '-',
+    },
+    {
+      title: '分类',
+      dataIndex: 'category',
+      width: 110,
+      ...optionColumnFilterProps({
+        options: categoryOptions.map((c) => ({ text: c.label, value: c.value })),
+      }),
+      filteredValue: filters.category || null,
+      render: (_, r) => r.categoryLabel || '-',
+    },
     {
       title: '子分类',
       dataIndex: 'subcategory',
       width: 110,
+      ...optionColumnFilterProps({ options: columnOptions.subcategories }),
+      filteredValue: filters.subcategory || null,
       render: (v) => v || '-',
     },
     {
@@ -582,6 +650,8 @@ export default function MaterialListPage() {
       dataIndex: 'brand',
       width: 100,
       ellipsis: true,
+      ...optionColumnFilterProps({ options: columnOptions.brands }),
+      filteredValue: filters.brand || null,
       render: (v) => v || '-',
     },
     {
@@ -654,18 +724,6 @@ export default function MaterialListPage() {
           onPressEnter={() => loadData({ page: 1, filters })}
         />
         <Select
-          allowClear
-          placeholder="分类"
-          style={{ width: 160 }}
-          options={categoryOptions}
-          value={filters.category}
-          onChange={(v) => {
-            const next = { ...filters, category: v };
-            setFilters(next);
-            loadData({ page: 1, filters: next });
-          }}
-        />
-        <Select
           style={{ width: 150 }}
           value={sort}
           options={[
@@ -688,8 +746,7 @@ export default function MaterialListPage() {
       </Space>
       <div style={{ marginBottom: 12 }}>
         <Text type="secondary">
-          新建编码：分类+型号即可生成（如 PCB-000001）。填了属性则为 类别-属性-流水。
-          规格、属性选填。图片、用途、外观等在「档案」里补。
+          表头可勾选筛分类 / 型号 / 规格 / 子分类 / 属性。编码续编：电感 PL-X / PL-D，电阻 PR，电容 PC；属性不参与编码。
         </Text>
       </div>
 
@@ -701,7 +758,35 @@ export default function MaterialListPage() {
         scroll={{ x: 1280 }}
         tableLayout="fixed"
         locale={{
-          emptyText: filters.category ? '该分类暂无物料' : '暂无数据',
+          emptyText:
+            filters.category ||
+            filters.spec ||
+            filters.package ||
+            filters.subcategory ||
+            filters.brand ||
+            filters.q
+              ? '无匹配物料'
+              : '暂无数据',
+        }}
+        onChange={(pagination, tableFilters, _sorter, extra) => {
+          if (extra?.action === 'filter') {
+            const next = {
+              ...filters,
+              category: normalizeFilterValues(tableFilters.category),
+              spec: normalizeFilterValues(tableFilters.spec),
+              package: normalizeFilterValues(tableFilters.package),
+              subcategory: normalizeFilterValues(tableFilters.subcategory),
+              brand: normalizeFilterValues(tableFilters.brand),
+            };
+            setFilters(next);
+            const cats = next.category;
+            loadFilterOptions(Array.isArray(cats) && cats.length === 1 ? cats[0] : undefined);
+            loadData({ page: 1, filters: next });
+            return;
+          }
+          if (extra?.action === 'paginate') {
+            loadData({ page: pagination.current, pageSize: pagination.pageSize });
+          }
         }}
         pagination={{
           current: page,
@@ -710,7 +795,6 @@ export default function MaterialListPage() {
           showSizeChanger: true,
           pageSizeOptions: [20, 50, 100, 200],
           showTotal: (t) => `共 ${t} 条`,
-          onChange: (p, ps) => loadData({ page: p, pageSize: ps }),
         }}
       />
 
@@ -727,8 +811,8 @@ export default function MaterialListPage() {
       >
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-            必填：分类、子分类、型号、编码。规格和属性选填（PCB 通常没有规格）。
-            建档后打开档案，补名称、图片、用途等。
+            必填：分类、子分类、型号、编码。电感/二极管/MOS/IC 先选包装再生成编码。
+            规格和属性选填。建档后打开档案，补名称、图片、用途等。
           </Text>
 
           <Space size="middle" style={{ display: 'flex' }} align="start">
@@ -742,7 +826,7 @@ export default function MaterialListPage() {
                 options={categoryOptions}
                 placeholder="选择分类"
                 onChange={(v) => {
-                  form.setFieldValue('subcategory', undefined);
+                  form.setFieldsValue({ subcategory: undefined, pack: undefined, materialCode: undefined });
                   if (v === 'mod') form.setFieldValue('subcategory', 'MOD');
                   if (v === 'pcb') form.setFieldValue('subcategory', '裸板');
                   if (v === 'pcba') form.setFieldValue('subcategory', '已贴片');
@@ -759,9 +843,24 @@ export default function MaterialListPage() {
                 options={subcategoryOptions}
                 placeholder="请选择子分类"
                 disabled={!watchCategory}
+                onChange={() => form.setFieldsValue({ pack: undefined, materialCode: undefined })}
               />
             </Form.Item>
           </Space>
+
+          {packOptions ? (
+            <Form.Item
+              name="pack"
+              label="包装"
+              extra="写入编码：小盘 PL-X… / 大盘 PL-D…"
+            >
+              <Select
+                options={packOptions}
+                placeholder="小盘 / 大盘 / 托盘"
+                onChange={() => form.setFieldValue('materialCode', undefined)}
+              />
+            </Form.Item>
+          ) : null}
 
           <Form.Item
             name="spec"
@@ -776,7 +875,7 @@ export default function MaterialListPage() {
           </Form.Item>
 
           <Form.Item name="brand" label="属性">
-            <Input placeholder="可选。填写后编码可为 IC-TI-000001" />
+            <Input placeholder="可选，不参与编码" />
           </Form.Item>
 
           <Form.Item
@@ -790,7 +889,7 @@ export default function MaterialListPage() {
                 noStyle
                 rules={[{ required: true, message: '请生成或输入编码' }]}
               >
-                <Input placeholder="如 PCB-000001 / IC-TI-000001" />
+                <Input placeholder="如 PR0001 / PL-X0045 / B10001" />
               </Form.Item>
               <Button
                 type="primary"

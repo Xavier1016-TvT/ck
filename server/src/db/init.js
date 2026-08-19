@@ -75,6 +75,42 @@ function migrateSchema() {
     db.exec(`ALTER TABLE inbound_items ADD COLUMN express_no TEXT`);
     console.log('[db] 已迁移: inbound_items.express_no');
   }
+  if (!inboundItemCols.includes('location_remark')) {
+    db.exec(`ALTER TABLE inbound_items ADD COLUMN location_remark TEXT`);
+    console.log('[db] 已迁移: inbound_items.location_remark');
+  }
+  if (!inboundItemCols.includes('ref_inbound_item_id')) {
+    db.exec(`ALTER TABLE inbound_items ADD COLUMN ref_inbound_item_id INTEGER`);
+    console.log('[db] 已迁移: inbound_items.ref_inbound_item_id');
+  }
+  if (!inboundItemCols.includes('ref_outbound_item_id')) {
+    db.exec(`ALTER TABLE inbound_items ADD COLUMN ref_outbound_item_id INTEGER`);
+    console.log('[db] 已迁移: inbound_items.ref_outbound_item_id');
+  }
+
+  const inboundOrderCols = db.prepare(`PRAGMA table_info(inbound_orders)`).all().map((c) => c.name);
+  if (!inboundOrderCols.includes('ref_inbound_order_id')) {
+    db.exec(`ALTER TABLE inbound_orders ADD COLUMN ref_inbound_order_id INTEGER`);
+    console.log('[db] 已迁移: inbound_orders.ref_inbound_order_id');
+  }
+  if (!inboundOrderCols.includes('correction_type')) {
+    db.exec(`ALTER TABLE inbound_orders ADD COLUMN correction_type TEXT`);
+    console.log('[db] 已迁移: inbound_orders.correction_type');
+  }
+  if (!inboundOrderCols.includes('ref_outbound_order_id')) {
+    db.exec(`ALTER TABLE inbound_orders ADD COLUMN ref_outbound_order_id INTEGER`);
+    console.log('[db] 已迁移: inbound_orders.ref_outbound_order_id');
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_inbound_ref ON inbound_orders(ref_inbound_order_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_inbound_ref_out ON inbound_orders(ref_outbound_order_id)`);
+
+  if (tableExists(db, 'adjust_items')) {
+    const adjustItemCols = db.prepare(`PRAGMA table_info(adjust_items)`).all().map((c) => c.name);
+    if (!adjustItemCols.includes('location_remark')) {
+      db.exec(`ALTER TABLE adjust_items ADD COLUMN location_remark TEXT`);
+      console.log('[db] 已迁移: adjust_items.location_remark');
+    }
+  }
 
   db.exec(`
     UPDATE inbound_items
@@ -98,6 +134,20 @@ function migrateSchema() {
     db.exec(`ALTER TABLE outbound_orders ADD COLUMN brand TEXT`);
     console.log('[db] 已迁移: outbound_orders.brand');
   }
+  if (!outboundCols.includes('ref_inbound_order_id')) {
+    db.exec(`ALTER TABLE outbound_orders ADD COLUMN ref_inbound_order_id INTEGER`);
+    console.log('[db] 已迁移: outbound_orders.ref_inbound_order_id');
+  }
+  if (!outboundCols.includes('correction_type')) {
+    db.exec(`ALTER TABLE outbound_orders ADD COLUMN correction_type TEXT`);
+    console.log('[db] 已迁移: outbound_orders.correction_type');
+  }
+  if (!outboundCols.includes('ref_outbound_order_id')) {
+    db.exec(`ALTER TABLE outbound_orders ADD COLUMN ref_outbound_order_id INTEGER`);
+    console.log('[db] 已迁移: outbound_orders.ref_outbound_order_id');
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_outbound_ref ON outbound_orders(ref_inbound_order_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_outbound_ref_out ON outbound_orders(ref_outbound_order_id)`);
 
   const outboundItemCols = db.prepare(`PRAGMA table_info(outbound_items)`).all().map((c) => c.name);
   if (!outboundItemCols.includes('batch_id')) {
@@ -107,7 +157,6 @@ function migrateSchema() {
   if (!outboundItemCols.includes('brand')) {
     db.exec(`ALTER TABLE outbound_items ADD COLUMN brand TEXT`);
     console.log('[db] 已迁移: outbound_items.brand');
-    // 旧整单品牌落到仅 1 行明细的单据上，避免历史数据丢失展示
     db.exec(`
       UPDATE outbound_items
       SET brand = (
@@ -124,6 +173,14 @@ function migrateSchema() {
           WHERE oi2.outbound_order_id = outbound_items.outbound_order_id
         ) = 1
     `);
+  }
+  if (!outboundItemCols.includes('ref_inbound_item_id')) {
+    db.exec(`ALTER TABLE outbound_items ADD COLUMN ref_inbound_item_id INTEGER`);
+    console.log('[db] 已迁移: outbound_items.ref_inbound_item_id');
+  }
+  if (!outboundItemCols.includes('ref_outbound_item_id')) {
+    db.exec(`ALTER TABLE outbound_items ADD COLUMN ref_outbound_item_id INTEGER`);
+    console.log('[db] 已迁移: outbound_items.ref_outbound_item_id');
   }
 
   // 批次相关表（已有库可能缺）

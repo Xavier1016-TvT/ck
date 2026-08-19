@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, DatePicker, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, DatePicker, Input, Select, Space, Tag, Typography, message } from 'antd';
+import Table from '../../components/StickyTable';
 import { SearchOutlined } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { fetchStockTransactions } from '../../api/stock';
@@ -111,6 +112,7 @@ export default function StockTxnPage() {
       <Table
         size="small"
         pagination={false}
+        sticky={false}
         rowKey="id"
         dataSource={lines}
         columns={[

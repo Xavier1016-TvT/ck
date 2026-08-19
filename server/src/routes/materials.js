@@ -17,6 +17,15 @@ router.get('/', (req, res, next) => {
   }
 });
 
+/** GET /api/materials/filter-options —— 表头筛选项 */
+router.get('/filter-options', (req, res, next) => {
+  try {
+    return ok(res, materialService.listMaterialFilterOptions(req.query));
+  } catch (err) {
+    return next(err);
+  }
+});
+
 /** POST /api/materials/import —— 必须在 /:id 之前 */
 router.post('/import', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
@@ -28,7 +37,7 @@ router.post('/import', authorize('admin', 'warehouse'), (req, res, next) => {
   }
 });
 
-/** POST /api/materials/suggest-code —— 按 类别-品牌-流水 建议编码 */
+/** POST /api/materials/suggest-code —— 按分类规则建议编码（不含属性） */
 router.post('/suggest-code', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
     const data = materialService.suggestMaterialCode(req.body || {});

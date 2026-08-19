@@ -9,6 +9,29 @@ function normText(s) {
     .trim();
 }
 
+/** 电容型号里 10uf-25v / 10uf/25v / 10µF 25V 视为同一串 */
+function normSpecKey(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[μµ]/g, 'u')
+    .replace(/\s+/g, '')
+    .replace(/[（）()[\]【】]/g, '')
+    .replace(/[-_/\\|，,;；~～]/g, '')
+    .trim();
+}
+
+function specValueLooseEqual(bomSpec, matSpec, matPkg = '') {
+  const a = normSpecKey(bomSpec);
+  const b = normSpecKey(matSpec);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const combined = normSpecKey(`${matPkg || ''}${matSpec || ''}`);
+  if (combined && a === combined) return true;
+  if (b.length >= 5 && a.includes(b)) return true;
+  if (combined.length >= 5 && (a.includes(combined) || combined.includes(a))) return true;
+  return false;
+}
+
 function briefMat(row) {
   return {
     id: row.id,
@@ -210,6 +233,22 @@ function matchOneLine(raw, allMats, idx) {
     );
     if (loose.length === 1) return autoHit(base, briefMat(loose[0]), '型号+规格（Footprint宽松）');
     if (loose.length > 1) return multiHit(base, loose, '型号+规格（多个候选）');
+  }
+
+  // 2c. 型号宽松：BOM「0402 10uf-25v」↔ 档案型号「10uf/25v」
+  const looseSpecHits = allMats.filter((m) =>
+    specValueLooseEqual(bomSpec || bomName, m.spec, m.package)
+  );
+  if (looseSpecHits.length) {
+    let hits = looseSpecHits;
+    if (hits.length > 1) {
+      const pkgHits = hits.filter((m) =>
+        packageLooseEqual(bomPackage || bomSpec || bomName, m.package)
+      );
+      if (pkgHits.length) hits = pkgHits;
+    }
+    if (hits.length === 1) return autoHit(base, briefMat(hits[0]), '型号宽松匹配');
+    if (hits.length > 1) return multiHit(base, hits, '型号相近（多个候选）');
   }
 
   // 3. 型号唯一（无品牌/规格对不上时，型号在库中仅 1 条则自动选）

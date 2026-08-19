@@ -7,13 +7,13 @@ import {
   Popconfirm,
   Select,
   Space,
-  Table,
   Typography,
   message,
 } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import MaterialSelect from '../../components/MaterialSelect';
+import Table from '../../components/StickyTable';
 import {
   confirmOutbound,
   createOutbound,
@@ -326,28 +326,65 @@ export default function OutboundEditPage() {
     {
       title: '备注',
       dataIndex: 'batchId',
-      width: 280,
-      render: (v, row, index) =>
-        readonly ? (
-          row.batchOptions?.find((o) => o.value === v)?.label || row.remark || '-'
-        ) : (
-          <Select
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            placeholder="可选：按入库备注选择"
-            style={{ width: '100%' }}
-            value={v}
-            options={row.batchOptions || []}
-            onChange={(val, option) =>
-              patchRow(index, {
-                batchId: val,
-                remark: option?.inboundRemark || option?.label || '',
-              })
-            }
-            notFoundContent={row.materialId ? '该物料暂无入库备注/批次' : '请先选物料'}
-          />
-        ),
+      width: 320,
+      render: (v, row, index) => {
+        const selected =
+          row.batchOptions?.find((o) => o.value === v)?.label || row.remark || '';
+        if (readonly) {
+          return selected ? (
+            <Text copyable style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+              {selected}
+            </Text>
+          ) : (
+            '-'
+          );
+        }
+        return (
+          <div>
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder="可选：按入库备注选择"
+              style={{ width: '100%' }}
+              popupMatchSelectWidth={false}
+              listHeight={360}
+              value={v}
+              options={row.batchOptions || []}
+              optionRender={(ori) => (
+                <div
+                  style={{
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-all',
+                    lineHeight: 1.4,
+                    userSelect: 'text',
+                    padding: '2px 0',
+                  }}
+                >
+                  {ori.data?.label}
+                </div>
+              )}
+              styles={{ popup: { root: { minWidth: 520, maxWidth: 760 } } }}
+              onChange={(val, option) =>
+                patchRow(index, {
+                  batchId: val,
+                  remark: option?.inboundRemark || option?.label || '',
+                })
+              }
+              notFoundContent={row.materialId ? '该物料暂无入库备注/批次' : '请先选物料'}
+            />
+            {selected ? (
+              <Text
+                copyable
+                type="secondary"
+                style={{ display: 'block', marginTop: 4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+              >
+                {selected}
+              </Text>
+            ) : null}
+          </div>
+        );
+      },
     },
     ...(readonly
       ? []

@@ -8,12 +8,12 @@ import {
   Input,
   InputNumber,
   Space,
-  Table,
   Tag,
   Typography,
   message,
 } from 'antd';
 import dayjs from 'dayjs';
+import Table from '../../components/StickyTable';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   addShipment,

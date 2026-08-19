@@ -2,6 +2,99 @@ import { getDb } from '../db/index.js';
 import { getCategoryLabel, resolveCategoryCode } from '../constants/categories.js';
 import { listTxnBatchLines } from './inventoryService.js';
 
+const ZONE_PRESETS = ['A区', 'B区', 'C区', 'D区', 'E区', 'G区', 'H区', 'N区'];
+
+function parseFilterList(raw) {
+  if (raw == null || raw === '') return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(',');
+  return [...new Set(arr.map((v) => String(v).trim()).filter(Boolean))];
+}
+
+function pushInFilter(where, params, columnSql, values) {
+  if (!values.length) return;
+  where.push(`${columnSql} IN (${values.map(() => '?').join(',')})`);
+  params.push(...values);
+}
+
+/** 库存行库位：优先在库批次入库备注，其次最近盘点/入库 */
+const LOCATION_EXPR = `COALESCE(
+  (SELECT GROUP_CONCAT(DISTINCT ii.location_remark)
+   FROM inventory_batches b
+   JOIN inbound_items ii ON ii.id = b.inbound_item_id
+   WHERE b.material_id = m.id
+     AND b.remaining_qty > 0
+     AND IFNULL(ii.location_remark, '') != ''),
+  (SELECT ai.location_remark
+   FROM adjust_items ai
+   JOIN adjust_orders ao ON ao.id = ai.adjust_order_id
+   WHERE ai.material_id = m.id
+     AND ao.status = 'confirmed'
+     AND IFNULL(ai.location_remark, '') != ''
+   ORDER BY ao.id DESC, ai.id DESC
+   LIMIT 1),
+  (SELECT ii.location_remark
+   FROM inbound_items ii
+   JOIN inbound_orders io ON io.id = ii.inbound_order_id
+   WHERE ii.material_id = m.id
+     AND io.status = 'confirmed'
+     AND IFNULL(ii.location_remark, '') != ''
+   ORDER BY io.id DESC, ii.id DESC
+   LIMIT 1)
+)`;
+
+export function listInventoryFilterOptions() {
+  const db = getDb();
+  const packages = db
+    .prepare(
+      `SELECT DISTINCT TRIM(m.package) AS v
+       FROM inventory i
+       JOIN materials m ON m.id = i.material_id
+       WHERE m.status = 1 AND IFNULL(i.quantity, 0) > 0 AND IFNULL(TRIM(m.package), '') != ''
+       ORDER BY v COLLATE NOCASE
+       LIMIT 800`
+    )
+    .all()
+    .map((r) => r.v);
+  const specs = db
+    .prepare(
+      `SELECT DISTINCT TRIM(m.spec) AS v
+       FROM inventory i
+       JOIN materials m ON m.id = i.material_id
+       WHERE m.status = 1 AND IFNULL(i.quantity, 0) > 0 AND IFNULL(TRIM(m.spec), '') != ''
+       ORDER BY v COLLATE NOCASE
+       LIMIT 800`
+    )
+    .all()
+    .map((r) => r.v);
+  const fromStock = db
+    .prepare(
+      `SELECT DISTINCT TRIM(ii.location_remark) AS v
+       FROM inventory_batches b
+       JOIN inbound_items ii ON ii.id = b.inbound_item_id
+       WHERE b.remaining_qty > 0 AND IFNULL(TRIM(ii.location_remark), '') != ''
+       ORDER BY v COLLATE NOCASE
+       LIMIT 800`
+    )
+    .all()
+    .map((r) => r.v);
+  const fromAdjust = db
+    .prepare(
+      `SELECT DISTINCT TRIM(ai.location_remark) AS v
+       FROM adjust_items ai
+       JOIN adjust_orders ao ON ao.id = ai.adjust_order_id
+       JOIN inventory i ON i.material_id = ai.material_id
+       WHERE ao.status = 'confirmed'
+         AND IFNULL(i.quantity, 0) > 0
+         AND IFNULL(TRIM(ai.location_remark), '') != ''
+       ORDER BY v COLLATE NOCASE
+       LIMIT 400`
+    )
+    .all()
+    .map((r) => r.v);
+  const locations = [...new Set([...ZONE_PRESETS, ...fromStock, ...fromAdjust])];
+  return { packages, specs, locations };
+}
+
 export function listInventory(query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
@@ -20,8 +113,24 @@ export function listInventory(query = {}) {
     params.push(like, like, like, like);
   }
   if (query.category) {
-    where.push('m.category = ?');
-    params.push(resolveCategoryCode(query.category));
+    const cats = parseFilterList(query.category).map((c) => resolveCategoryCode(c));
+    if (cats.length === 1) {
+      where.push('m.category = ?');
+      params.push(cats[0]);
+    } else if (cats.length > 1) {
+      where.push(`m.category IN (${cats.map(() => '?').join(',')})`);
+      params.push(...cats);
+    }
+  }
+  pushInFilter(where, params, `IFNULL(TRIM(m.package), '')`, parseFilterList(query.package));
+  pushInFilter(where, params, `IFNULL(TRIM(m.spec), '')`, parseFilterList(query.spec));
+
+  const locations = parseFilterList(query.location || query.locationRemark);
+  if (locations.length) {
+    where.push(
+      `(${locations.map(() => `IFNULL(${LOCATION_EXPR}, '') LIKE ?`).join(' OR ')})`
+    );
+    params.push(...locations.map((loc) => `%${loc}%`));
   }
 
   const whereSql = `WHERE ${where.join(' AND ')}`;
@@ -42,7 +151,8 @@ export function listInventory(query = {}) {
               m.category, m.subcategory, m.unit, m.min_stock,
               i.quantity AS quantity, i.updated_at AS stock_updated_at,
               (SELECT COUNT(*) FROM inventory_batches b
-                WHERE b.material_id = m.id AND b.remaining_qty > 0) AS open_batch_count
+                WHERE b.material_id = m.id AND b.remaining_qty > 0) AS open_batch_count,
+              ${LOCATION_EXPR} AS location_remark
        FROM inventory i
        JOIN materials m ON m.id = i.material_id
        ${whereSql}
@@ -65,6 +175,7 @@ export function listInventory(query = {}) {
       minStock: r.min_stock,
       quantity: r.quantity,
       openBatchCount: r.open_batch_count,
+      locationRemark: r.location_remark || null,
       stockUpdatedAt: r.stock_updated_at,
     })),
     total,
@@ -72,6 +183,8 @@ export function listInventory(query = {}) {
     pageSize,
   };
 }
+
+
 
 export function listStockTransactions(query = {}) {
   const page = Math.max(1, Number(query.page) || 1);

@@ -2,10 +2,10 @@
  * 物料固定分类（一期写死）
  * code 存库；label / children 给前端展示
  *
- * 新建编码：有属性时 类别-属性-流水；无属性时 类别-流水（如 PCB-000001）
- * 历史 6 位：大类1位 + 子类1位 + 流水4位（PR0001…），导入对照仍可用
+ * 新建编码与属性无关，跟已有档案同一套：大类1位 + 子类1位 + 4位流水。
+ * 例：电阻 PR0001、电容 PC0001、电感 PL-X0001（小盘）/ PL-D0001（大盘）、
+ * IC 为 SI-T/SI-X/SI-D、PCB 裸板 B10001、半成品 MD0001、配件 FC0001。
  * P无源 S半导体 C连接器 K开关保险丝 B PCB A 成品PCBA M 半成品 F 配件
- * 产品档案关联 PCB 空板（锁单/配料）；成品 PCBA 另建同编码库存物料，贴回入库
  */
 export const MATERIAL_CATEGORIES = [
   {
@@ -95,6 +95,61 @@ export const SUBCATEGORY_LETTER = {
   'mod:MOD': 'D',
   'accessory:电容器': 'C',
 };
+
+/** 电感 / 二极管 / MOS / IC 编码中间段：小盘-X 大盘-D 托盘-T */
+export const PACK_OPTIONS_BY_SUB = {
+  'passive:电感': [
+    { value: 'X', label: '小盘' },
+    { value: 'D', label: '大盘' },
+  ],
+  'semiconductor:二极管': [
+    { value: 'X', label: '小盘' },
+    { value: 'D', label: '大盘' },
+  ],
+  'semiconductor:MOS': [
+    { value: 'X', label: '小盘' },
+    { value: 'D', label: '大盘' },
+  ],
+  'semiconductor:IC': [
+    { value: 'T', label: '托盘' },
+    { value: 'X', label: '小盘' },
+    { value: 'D', label: '大盘' },
+  ],
+};
+
+const PACK_LETTER_MAP = {
+  X: 'X',
+  D: 'D',
+  T: 'T',
+  小盘: 'X',
+  大盘: 'D',
+  托盘: 'T',
+};
+
+export function resolvePackLetter(raw) {
+  if (raw == null || raw === '') return '';
+  const text = String(raw).trim();
+  return PACK_LETTER_MAP[text] || PACK_LETTER_MAP[text.toUpperCase()] || '';
+}
+
+export function packOptionsFor(categoryCode, subcategory) {
+  const cat = resolveCategoryCode(categoryCode) || categoryCode;
+  const sub = normalizeSubcategory(cat, subcategory);
+  if (!cat || !sub) return null;
+  return PACK_OPTIONS_BY_SUB[`${cat}:${sub}`] || null;
+}
+
+/** 档案编码前缀：PR / PL-X / SI-T / B1 … */
+export function resolveMaterialCodePrefix(categoryCode, subcategory, packRaw) {
+  const cat = resolveCategoryCode(categoryCode) || categoryCode;
+  const sub = normalizeSubcategory(cat, subcategory);
+  const letter1 = CATEGORY_LETTER[cat];
+  const letter2 = sub ? SUBCATEGORY_LETTER[`${cat}:${sub}`] : '';
+  if (!letter1 || !letter2) return null;
+  const base = `${letter1}${letter2}`;
+  const packLetter = resolvePackLetter(packRaw);
+  return packLetter ? `${base}-${packLetter}` : base;
+}
 
 /**
  * 新建编码用类别缩写（TYPE）：IC / CAP / RES …

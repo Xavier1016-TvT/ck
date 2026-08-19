@@ -8,12 +8,12 @@ import {
   Popconfirm,
   Select,
   Space,
-  Table,
   Typography,
   Upload,
   message,
 } from 'antd';
 import { useNavigate } from 'react-router-dom';
+import Table from '../../components/StickyTable';
 import {
   deleteMaterial,
   fetchMaterial,
@@ -43,6 +43,10 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   const uploadingRef = useRef(false);
 
   const watchCategory = Form.useWatch('category', form);
+  const watchSubcategory = Form.useWatch('subcategory', form);
+  const watchSpec = Form.useWatch('spec', form);
+  const watchPackage = Form.useWatch('package', form);
+  const watchName = Form.useWatch('materialName', form);
   const categoryOptions = useMemo(
     () => categories.map((c) => ({ value: c.code, label: c.label })),
     [categories]
@@ -221,15 +225,61 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   const imageUrl = material?.knowledge?.imagePath
     ? `/${material.knowledge.imagePath}`
     : null;
+  const categoryLabel =
+    categories.find((c) => c.code === (watchCategory || material?.category))?.label || '';
+  const identitySpec = watchSpec || material?.spec || '-';
+  const identityPkg = watchPackage || material?.package || '-';
+  const identityName =
+    watchName || watchSubcategory || material?.materialName || material?.subcategory || '-';
+  const itemGap = { marginBottom: 8 };
 
   return (
     <Modal
-      title={material ? `物料档案 · ${material.materialCode}` : '物料档案'}
+      title={
+        material ? (
+          <div style={{ paddingRight: 28, minWidth: 0 }}>
+            <div style={{ fontSize: 16, lineHeight: 1.3 }}>
+              {material.materialCode}
+              <Text type="secondary" style={{ fontWeight: 400, marginLeft: 8, fontSize: 13 }}>
+                物料档案
+              </Text>
+            </div>
+            <div
+              style={{
+                marginTop: 2,
+                fontSize: 13,
+                fontWeight: 400,
+                color: 'rgba(0,0,0,0.65)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+              title={`${identityName}  ${identitySpec}  ${identityPkg}`}
+            >
+              {identityName}
+              {' ｜ '}
+              {identitySpec}
+              {' ｜ '}
+              {identityPkg}
+              {categoryLabel
+                ? ` ｜ ${categoryLabel}/${watchSubcategory || material.subcategory || ''}`
+                : ''}
+            </div>
+          </div>
+        ) : (
+          '物料档案'
+        )
+      }
       open={open}
       onCancel={onClose}
-      width={820}
+      width={960}
+      centered
       destroyOnHidden
       confirmLoading={saving}
+      styles={{
+        header: { marginBottom: 0, paddingBottom: 8 },
+        body: { paddingTop: 10, maxHeight: 'calc(100vh - 168px)', overflow: 'auto' },
+      }}
       footer={
         <Space style={{ width: '100%', justifyContent: 'space-between' }}>
           {canEdit ? (
@@ -259,17 +309,19 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       {loading || !material ? (
         <Text type="secondary">加载中…</Text>
       ) : (
-        <Form form={form} layout="vertical" disabled={!canEdit}>
-          <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
-            编码 {material.materialCode}（建档后不改）。名称、分类、型号、规格、属性在此修改。
-          </Text>
-
-          <Space size="middle" style={{ display: 'flex' }} align="start">
+        <Form form={form} layout="vertical" size="small" disabled={!canEdit}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr 1fr',
+              columnGap: 12,
+            }}
+          >
             <Form.Item
               name="category"
               label="分类"
               rules={[{ required: true, message: '请选择分类' }]}
-              style={{ flex: 1 }}
+              style={itemGap}
             >
               <Select
                 options={categoryOptions}
@@ -285,121 +337,116 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
               name="subcategory"
               label="子分类"
               rules={[{ required: true, message: '请选择子分类' }]}
-              style={{ flex: 1 }}
+              style={itemGap}
             >
               <Select options={subcategoryOptions} />
             </Form.Item>
-          </Space>
-
-          <Form.Item name="materialName" label="物料名称">
-            <Input placeholder="可改；不填则跟子分类" />
-          </Form.Item>
-
-          <Form.Item
-            name="spec"
-            label="型号"
-            rules={[{ required: true, message: '请输入型号' }]}
-          >
-            <Input />
-          </Form.Item>
-
-          <Space size="middle" style={{ display: 'flex' }} align="start">
-            <Form.Item name="package" label="规格" style={{ flex: 1 }}>
+            <Form.Item name="materialName" label="物料名称" style={itemGap}>
+              <Input placeholder="可改；不填则跟子分类" />
+            </Form.Item>
+            <Form.Item
+              name="spec"
+              label="型号"
+              rules={[{ required: true, message: '请输入型号' }]}
+              style={itemGap}
+            >
+              <Input />
+            </Form.Item>
+            <Form.Item name="package" label="规格" style={itemGap}>
               <Input placeholder="可选。PCB 可留空" />
             </Form.Item>
-            <Form.Item name="brand" label="属性" style={{ flex: 1 }}>
+            <Form.Item name="brand" label="属性" style={itemGap}>
               <Input placeholder="可选" />
             </Form.Item>
-          </Space>
+            <Form.Item name="remark" label="备注" style={{ ...itemGap, gridColumn: '1 / 3' }}>
+              <Input placeholder="可选" />
+            </Form.Item>
+            <Form.Item name="packQty" label="包装容量" style={itemGap}>
+              <Input placeholder="如：5000/卷" />
+            </Form.Item>
+          </div>
 
-          <Form.Item name="remark" label="备注">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-
-          <Form.Item name="packQty" label="包装容量">
-            <Input placeholder="如：5000/卷、1000pcs/盘" />
-          </Form.Item>
-
-          <Form.Item
-            label="物料图片"
-            extra={
-              canEdit
-                ? '可直接 Ctrl+V 粘贴截图/图片，或拖到虚线框里；大图会自动压缩后保存。'
-                : undefined
-            }
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '168px 1fr',
+              gap: 12,
+              alignItems: 'start',
+              marginBottom: 8,
+            }}
           >
-            <div
-              ref={pasteZoneRef}
-              tabIndex={0}
-              onClick={() => pasteZoneRef.current?.focus()}
-              onPaste={(e) => {
-                if (!canEdit) return;
-                const file = takeImageFromClipboard(e.clipboardData);
-                if (!file) return;
-                e.preventDefault();
-                e.stopPropagation();
-                uploadImage(file);
-              }}
-              onDragOver={(e) => {
-                if (!canEdit) return;
-                e.preventDefault();
-                setPasteHover(true);
-              }}
-              onDragLeave={() => setPasteHover(false)}
-              onDrop={(e) => {
-                if (!canEdit) return;
-                e.preventDefault();
-                setPasteHover(false);
-                const file = e.dataTransfer?.files?.[0];
-                if (file && file.type.startsWith('image/')) {
+            <Form.Item label="图片" style={itemGap}>
+              <div
+                ref={pasteZoneRef}
+                tabIndex={0}
+                onClick={() => pasteZoneRef.current?.focus()}
+                onPaste={(e) => {
+                  if (!canEdit) return;
+                  const file = takeImageFromClipboard(e.clipboardData);
+                  if (!file) return;
+                  e.preventDefault();
+                  e.stopPropagation();
                   uploadImage(file);
-                } else {
-                  message.warning('请拖入图片文件');
-                }
-              }}
-              style={{
-                display: 'flex',
-                gap: 16,
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                padding: 12,
-                borderRadius: 8,
-                border: `1px dashed ${pasteHover ? '#1f4e79' : '#d9d9d9'}`,
-                background: pasteHover ? '#f0f5fa' : '#fafafa',
-                outline: 'none',
-                cursor: canEdit ? 'pointer' : 'default',
-              }}
-            >
-              {imageUrl ? (
-                <Image
-                  src={imageUrl}
-                  width={140}
-                  height={140}
-                  style={{ objectFit: 'contain', background: '#fff', borderRadius: 4 }}
-                />
-              ) : (
-                <div
-                  style={{
-                    width: 140,
-                    height: 140,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    background: '#fff',
-                    borderRadius: 4,
-                    color: '#999',
-                    fontSize: 13,
-                    textAlign: 'center',
-                    padding: 8,
-                  }}
-                >
-                  {canEdit ? '点击此处后 Ctrl+V 粘贴' : '暂无图片'}
-                </div>
-              )}
-              {canEdit ? (
-                <Space direction="vertical" size={8}>
-                  <Text type="secondary">Win+Shift+S 截图后，在这里 Ctrl+V</Text>
-                  <Space wrap>
+                }}
+                onDragOver={(e) => {
+                  if (!canEdit) return;
+                  e.preventDefault();
+                  setPasteHover(true);
+                }}
+                onDragLeave={() => setPasteHover(false)}
+                onDrop={(e) => {
+                  if (!canEdit) return;
+                  e.preventDefault();
+                  setPasteHover(false);
+                  const file = e.dataTransfer?.files?.[0];
+                  if (file && file.type.startsWith('image/')) {
+                    uploadImage(file);
+                  } else {
+                    message.warning('请拖入图片文件');
+                  }
+                }}
+                style={{
+                  padding: 8,
+                  borderRadius: 8,
+                  border: `1px dashed ${pasteHover ? '#1f4e79' : '#d9d9d9'}`,
+                  background: pasteHover ? '#f0f5fa' : '#fafafa',
+                  outline: 'none',
+                  cursor: canEdit ? 'pointer' : 'default',
+                }}
+              >
+                {imageUrl ? (
+                  <Image
+                    src={imageUrl}
+                    width={148}
+                    height={100}
+                    style={{
+                      objectFit: 'contain',
+                      background: '#fff',
+                      borderRadius: 4,
+                      display: 'block',
+                    }}
+                  />
+                ) : (
+                  <div
+                    style={{
+                      width: 148,
+                      height: 100,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      background: '#fff',
+                      borderRadius: 4,
+                      color: '#999',
+                      fontSize: 12,
+                      textAlign: 'center',
+                      padding: 6,
+                    }}
+                  >
+                    {canEdit ? 'Ctrl+V 粘贴' : '暂无图片'}
+                  </div>
+                )}
+                {canEdit ? (
+                  <Space size={6} wrap style={{ marginTop: 6 }}>
                     <Upload
                       accept="image/*"
                       maxCount={1}
@@ -407,46 +454,47 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
                       beforeUpload={uploadImage}
                     >
                       <Button loading={saving} size="small">
-                        {imageUrl ? '更换图片' : '选择文件'}
+                        {imageUrl ? '更换' : '选择'}
                       </Button>
                     </Upload>
                     {imageUrl ? (
                       <Popconfirm
                         title="删除这张图片？"
-                        description="贴错了可以删，删后可再粘贴"
                         okText="删除"
                         okButtonProps={{ danger: true }}
                         onConfirm={removeImage}
                       >
                         <Button danger size="small" loading={saving}>
-                          删除图片
+                          删除
                         </Button>
                       </Popconfirm>
                     ) : null}
                   </Space>
-                </Space>
-              ) : null}
+                ) : null}
+              </div>
+            </Form.Item>
+            <div>
+              <Form.Item name="alternateParts" label="替代料" style={itemGap}>
+                <Input.TextArea rows={2} placeholder="可互换料号/型号及兼容条件" />
+              </Form.Item>
+              <Form.Item name="description" label="说明（用途 / 外观）" style={itemGap}>
+                <Input.TextArea rows={2} placeholder="这个料是什么、有什么用、长什么样" />
+              </Form.Item>
             </div>
-          </Form.Item>
+          </div>
 
-          <Form.Item name="alternateParts" label="替代料">
-            <Input.TextArea rows={2} placeholder="可互换料号/型号及兼容条件" />
-          </Form.Item>
-
-          <Form.Item name="description" label="说明（用途 / 长什么样）">
-            <Input.TextArea rows={2} placeholder="这个料是什么、有什么用、外观等" />
-          </Form.Item>
-
-          <div style={{ marginTop: 8, marginBottom: 8 }}>
+          <div style={{ marginBottom: 4 }}>
             <Text strong>BOM 引用</Text>
             <Text type="secondary" style={{ marginLeft: 8 }}>
-              点击 BOM 名称可打开具体 BOM
+              点 BOM 名称可打开
             </Text>
           </div>
           <Table
             size="small"
             rowKey="bomItemId"
-            pagination={bomRefs.length > 8 ? { pageSize: 8 } : false}
+            sticky={false}
+            pagination={false}
+            scroll={{ y: 128 }}
             dataSource={bomRefs}
             locale={{ emptyText: '暂无产品 BOM 引用此物料' }}
             columns={[
@@ -472,8 +520,8 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
                   </Button>
                 ),
               },
-              { title: '版本', dataIndex: 'version', width: 80 },
-              { title: '用量', dataIndex: 'quantity', width: 70 },
+              { title: '版本', dataIndex: 'version', width: 72 },
+              { title: '用量', dataIndex: 'quantity', width: 64 },
               {
                 title: '位号',
                 dataIndex: 'designator',

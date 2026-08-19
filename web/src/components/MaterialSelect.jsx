@@ -96,12 +96,15 @@ export default function MaterialSelect({
       optionRender={(ori) => {
         const m = ori.data?.material;
         return (
-          <div style={{ lineHeight: 1.35, whiteSpace: 'normal', padding: '2px 0' }}>
-            <div style={{ fontWeight: 600 }}>{m?.materialCode || ori.data?.code}</div>
-            <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12 }}>
-              型号 {m?.spec || '-'}　规格 {m?.package || '-'}
+            <div style={{ lineHeight: 1.35, whiteSpace: 'normal', padding: '2px 0', userSelect: 'text' }}>
+              <div style={{ fontWeight: 600 }}>{m?.materialCode || ori.data?.code}</div>
+              <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
+                型号 {m?.spec || '-'}
+              </div>
+              <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
+                规格 {m?.package || '-'}
+              </div>
             </div>
-          </div>
         );
       }}
       onSearch={handleSearch}
@@ -112,7 +115,7 @@ export default function MaterialSelect({
       notFoundContent={fetching ? <Spin size="small" /> : '无数据'}
       options={options}
       style={{ width: '100%', minWidth: compact ? 128 : 240 }}
-      styles={{ popup: { root: { minWidth: 460, maxWidth: 640 } } }}
+      styles={{ popup: { root: { minWidth: 520, maxWidth: 720 } } }}
       defaultActiveFirstOption={false}
     />
   );

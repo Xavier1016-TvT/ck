@@ -2,15 +2,16 @@ import { useEffect, useState } from 'react';
 import {
   Button,
   Form,
+  Image,
   Input,
   Modal,
   Popconfirm,
   Select,
   Space,
-  Table,
   Typography,
   message,
 } from 'antd';
+import Table from '../../components/StickyTable';
 import {
   PlusOutlined,
   ReloadOutlined,
@@ -120,7 +121,7 @@ export default function ProductListPage() {
       </Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
         产品（贴好的成品）关联同名或相近的 PCB 空板。锁单时按 BOM 零件 + 这块空板匹配库存。
-        成品 PCBA 库存编码与产品编码相同，用于贴回入库。
+        成品 PCBA 库存编码与产品编码相同，用于贴回入库。成品照片直接显示关联 PCBA 档案里的图。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
@@ -166,6 +167,21 @@ export default function ProductListPage() {
           },
         }}
         columns={[
+          {
+            title: '照片',
+            width: 72,
+            render: (_, row) =>
+              row.stockImagePath ? (
+                <Image
+                  src={`/${String(row.stockImagePath).replace(/^\/+/, '')}`}
+                  width={48}
+                  height={48}
+                  style={{ objectFit: 'cover', borderRadius: 4 }}
+                />
+              ) : (
+                <Text type="secondary">—</Text>
+              ),
+          },
           { title: '产品编码', dataIndex: 'productCode', width: 140 },
           { title: '名称', dataIndex: 'productName' },
           { title: '分类', dataIndex: 'category', width: 100 },
@@ -273,9 +289,6 @@ export default function ProductListPage() {
             />
           </Form.Item>
           <Form.Item name="unit" label="单位">
-            <Input />
-          </Form.Item>
-          <Form.Item name="brand" label="厂家">
             <Input />
           </Form.Item>
           <Form.Item name="remark" label="备注">

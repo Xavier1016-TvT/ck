@@ -23,6 +23,9 @@ export function parseStockImportFile(file) {
         quantity: Number(pick(row, ['数量', 'qty', 'quantity'])),
         recipient: pick(row, ['领用', '领用人', '部门', '产线', 'department']) || undefined,
         remark: pick(row, ['备注', 'remark']) || undefined,
+        locationRemark:
+          pick(row, ['库位备注', '库位', '货位', '建议货位', 'location', 'locationRemark']) ||
+          undefined,
       }))
       .filter((it) => it.materialCode);
     return items;

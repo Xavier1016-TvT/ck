@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Select, Space, Tag, Typography, message } from 'antd';
+import Table from '../../components/StickyTable';
 import { ReloadOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { fetchKits } from '../../api/kits';

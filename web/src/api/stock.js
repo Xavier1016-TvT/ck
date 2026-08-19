@@ -3,7 +3,8 @@ import { request } from './client';
 function withQuery(path, params = {}) {
   const query = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => {
-    if (v !== undefined && v !== null && v !== '') query.set(k, String(v));
+    if (v === undefined || v === null || v === '') return;
+    query.set(k, Array.isArray(v) ? v.join(',') : String(v));
   });
   const qs = query.toString();
   return `${path}${qs ? `?${qs}` : ''}`;
@@ -11,6 +12,10 @@ function withQuery(path, params = {}) {
 
 export function fetchInventory(params) {
   return request(withQuery('/api/inventory', params));
+}
+
+export function fetchInventoryFilterOptions() {
+  return request('/api/inventory/filter-options');
 }
 
 export function fetchMaterialBatches(materialId, params = {}) {

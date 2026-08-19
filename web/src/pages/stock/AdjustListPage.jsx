@@ -5,15 +5,22 @@ import {
   Popconfirm,
   Select,
   Space,
-  Table,
+  Spin,
   Tag,
   Typography,
   Upload,
   message,
 } from 'antd';
 import { PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
+import Table from '../../components/StickyTable';
 import { useNavigate } from 'react-router-dom';
-import { confirmAdjust, deleteAdjust, fetchAdjusts, importAdjust } from '../../api/stock';
+import {
+  confirmAdjust,
+  deleteAdjust,
+  fetchAdjust,
+  fetchAdjusts,
+  importAdjust,
+} from '../../api/stock';
 import { parseStockImportFile } from '../../utils/parseStockImport';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -27,6 +34,29 @@ function multiHint(row) {
   return row.itemCount > 1 ? `共 ${row.itemCount} 条明细` : null;
 }
 
+const detailColumns = [
+  { title: '编码', dataIndex: 'materialCode', width: 110, render: (v) => v || '-' },
+  { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true, render: (v) => v || '-' },
+  { title: '规格', dataIndex: 'package', width: 110, ellipsis: true, render: (v) => v || '-' },
+  { title: '账面数量', dataIndex: 'bookQuantity', width: 90 },
+  { title: '实盘数量', dataIndex: 'actualQuantity', width: 90, render: (v) => <strong>{v}</strong> },
+  {
+    title: '差额',
+    dataIndex: 'diffQuantity',
+    width: 80,
+    render: (v) => {
+      const diff = Number(v || 0);
+      return (
+        <span style={{ color: diff === 0 ? undefined : diff > 0 ? 'green' : 'red' }}>
+          {diff > 0 ? `+${diff}` : diff}
+        </span>
+      );
+    },
+  },
+  { title: '库位备注', dataIndex: 'locationRemark', width: 100, ellipsis: true, render: (v) => v || '-' },
+  { title: '备注', dataIndex: 'remark', ellipsis: true, render: (v) => v || '-' },
+];
+
 export default function AdjustListPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -38,6 +68,8 @@ export default function AdjustListPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [filters, setFilters] = useState({ q: '', status: undefined });
+  const [expandedRowKeys, setExpandedRowKeys] = useState([]);
+  const [detailMap, setDetailMap] = useState({});
 
   async function loadData(next = {}) {
     const p = next.page ?? page;
@@ -50,6 +82,7 @@ export default function AdjustListPage() {
       setTotal(data.total);
       setPage(data.page);
       setPageSize(data.pageSize);
+      setExpandedRowKeys([]);
     } catch (err) {
       message.error(err.message || '加载失败');
     } finally {
@@ -61,6 +94,28 @@ export default function AdjustListPage() {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function ensureDetail(id) {
+    if (detailMap[id]?.loaded || detailMap[id]?.loading) return;
+    setDetailMap((m) => ({ ...m, [id]: { loading: true, items: [], loaded: false } }));
+    try {
+      const data = await fetchAdjust(id);
+      setDetailMap((m) => ({
+        ...m,
+        [id]: { loading: false, items: data.items || [], loaded: true },
+      }));
+    } catch (err) {
+      message.error(err.message || '加载明细失败');
+      setDetailMap((m) => ({ ...m, [id]: { loading: false, items: [], loaded: true } }));
+    }
+  }
+
+  function setRowExpanded(id, expanded) {
+    setExpandedRowKeys((keys) =>
+      expanded ? [...new Set([...keys, id])] : keys.filter((k) => k !== id)
+    );
+    if (expanded) ensureDetail(id);
+  }
 
   async function handleImport(file) {
     setImporting(true);
@@ -110,6 +165,13 @@ export default function AdjustListPage() {
       render: (v, row) => (row.itemCount > 1 ? '-' : <strong>{v}</strong>),
     },
     {
+      title: '库位备注',
+      dataIndex: 'locationRemark',
+      width: 110,
+      ellipsis: true,
+      render: (v) => v || '-',
+    },
+    {
       title: '备注',
       dataIndex: 'remark',
       ellipsis: true,
@@ -129,54 +191,64 @@ export default function AdjustListPage() {
     },
     {
       title: '操作',
-      width: 200,
-      render: (_, row) => (
-        <Space>
-          <Button type="link" size="small" onClick={() => navigate(`/adjusts/${row.id}`)}>
-            {row.itemCount > 1
-              ? '看明细'
-              : row.status === 'draft' && canEdit
-                ? '编辑'
-                : '查看'}
-          </Button>
-          {row.status === 'draft' && canEdit ? (
-            <>
-              <Popconfirm
-                title="确认后将按实盘调整库存，确定？"
-                onConfirm={async () => {
-                  try {
-                    await confirmAdjust(row.id);
-                    message.success('已确认调整');
-                    loadData();
-                  } catch (err) {
-                    message.error(err.message || '确认失败');
-                  }
-                }}
+      width: 220,
+      render: (_, row) => {
+        const expanded = expandedRowKeys.includes(row.id);
+        return (
+          <Space wrap size={0}>
+            {row.itemCount > 1 ? (
+              <Button
+                type="link"
+                size="small"
+                onClick={() => setRowExpanded(row.id, !expanded)}
               >
-                <Button type="link" size="small">
-                  确认
-                </Button>
-              </Popconfirm>
-              <Popconfirm
-                title="删除该草稿？"
-                onConfirm={async () => {
-                  try {
-                    await deleteAdjust(row.id);
-                    message.success('已删除');
-                    loadData();
-                  } catch (err) {
-                    message.error(err.message || '删除失败');
-                  }
-                }}
-              >
-                <Button type="link" size="small" danger>
-                  删除
-                </Button>
-              </Popconfirm>
-            </>
-          ) : null}
-        </Space>
-      ),
+                {expanded ? '收起' : '看明细'}
+              </Button>
+            ) : null}
+            {row.status === 'draft' && canEdit ? (
+              <Button type="link" size="small" onClick={() => navigate(`/adjusts/${row.id}`)}>
+                编辑
+              </Button>
+            ) : null}
+            {row.status === 'draft' && canEdit ? (
+              <>
+                <Popconfirm
+                  title="确认后将按实盘调整库存，确定？"
+                  onConfirm={async () => {
+                    try {
+                      await confirmAdjust(row.id);
+                      message.success('已确认调整');
+                      loadData();
+                    } catch (err) {
+                      message.error(err.message || '确认失败');
+                    }
+                  }}
+                >
+                  <Button type="link" size="small">
+                    确认
+                  </Button>
+                </Popconfirm>
+                <Popconfirm
+                  title="删除该草稿？"
+                  onConfirm={async () => {
+                    try {
+                      await deleteAdjust(row.id);
+                      message.success('已删除');
+                      loadData();
+                    } catch (err) {
+                      message.error(err.message || '删除失败');
+                    }
+                  }}
+                >
+                  <Button type="link" size="small" danger>
+                    删除
+                  </Button>
+                </Popconfirm>
+              </>
+            ) : null}
+          </Space>
+        );
+      },
     },
   ];
 
@@ -201,12 +273,12 @@ export default function AdjustListPage() {
         ) : null}
       </div>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        一条明细直接展示；多条合并为一行，点「看明细」进入。导入表头：编码、规格、封装、数量、领用。
+        一条明细直接展示；多条合并为一行，点「看明细」在列表内展开。导入表头：编码、规格、封装、数量、库位、领用。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder="编码 / 型号 / 规格 / 备注"
+          placeholder="编码 / 型号 / 规格 / 库位 / 备注"
           style={{ width: 260 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
@@ -237,6 +309,32 @@ export default function AdjustListPage() {
         columns={columns}
         dataSource={list}
         tableLayout="fixed"
+        expandable={{
+          expandedRowKeys,
+          onExpand: (expanded, record) => setRowExpanded(record.id, expanded),
+          rowExpandable: (record) => record.itemCount > 1,
+          expandedRowRender: (record) => {
+            const detail = detailMap[record.id];
+            if (!detail || detail.loading) {
+              return (
+                <div style={{ padding: 12, textAlign: 'center' }}>
+                  <Spin size="small" />
+                </div>
+              );
+            }
+            return (
+              <Table
+                rowKey="id"
+                size="small"
+                sticky={false}
+                pagination={false}
+                columns={detailColumns}
+                dataSource={detail.items}
+                locale={{ emptyText: '暂无明细' }}
+              />
+            );
+          },
+        }}
         pagination={{
           current: page,
           pageSize,

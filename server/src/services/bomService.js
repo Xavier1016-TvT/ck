@@ -143,6 +143,53 @@ export function getBom(id) {
   return mapBom(row, loadItems(id));
 }
 
+function bumpBomVersion(version) {
+  const v = String(version || 'V1').trim() || 'V1';
+  const m = v.match(/^(.*?)(\d+)$/);
+  if (m) return `${m[1]}${Number(m[2]) + 1}`;
+  return `${v}-2`;
+}
+
+function insertBomRecord(db, data) {
+  const result = db
+    .prepare(
+      `INSERT INTO boms (
+        bom_name, version, product_id, source_file_path, source_file_name, status, remark, created_by
+      ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`
+    )
+    .run(
+      data.bomName,
+      data.version,
+      data.productId,
+      data.sourceFilePath,
+      data.sourceFileName,
+      data.remark,
+      data.userId || null
+    );
+  const bomId = Number(result.lastInsertRowid);
+  const insert = db.prepare(
+    `INSERT INTO bom_items (
+       bom_id, line_no, material_id, material_code, quantity, designator, remark, match_status
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const it of data.items) {
+    insert.run(
+      bomId,
+      it.lineNo,
+      it.materialId,
+      it.materialCode,
+      it.quantity,
+      it.designator,
+      it.remark,
+      it.matchStatus
+    );
+  }
+  if (data.confirmedMatch) {
+    saveAliasesForItems(data.items);
+  }
+  return bomId;
+}
+
 export function createBom(body, userId) {
   const bomName = String(body.bomName || '').trim();
   if (!bomName) throw new AppError('BOM 名称不能为空', 400);
@@ -152,7 +199,8 @@ export function createBom(body, userId) {
     const p = getDb().prepare('SELECT id FROM products WHERE id = ?').get(productId);
     if (!p) throw new AppError('关联产品不存在', 400);
   }
-  const items = body.confirmedMatch
+  const confirmedMatch = !!body.confirmedMatch;
+  const items = confirmedMatch
     ? finalizeMatchedItems(body.items || [])
     : resolveItems(body.items || []);
   let sourceFilePath = null;
@@ -167,42 +215,17 @@ export function createBom(body, userId) {
   const db = getDb();
   db.exec('BEGIN');
   try {
-    const result = db
-      .prepare(
-        `INSERT INTO boms (
-          bom_name, version, product_id, source_file_path, source_file_name, status, remark, created_by
-        ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`
-      )
-      .run(
-        bomName,
-        version,
-        productId,
-        sourceFilePath,
-        body.sourceFileName ? String(body.sourceFileName).trim() : null,
-        body.remark ? String(body.remark).trim() : null,
-        userId || null
-      );
-    const bomId = Number(result.lastInsertRowid);
-    const insert = db.prepare(
-      `INSERT INTO bom_items (
-         bom_id, line_no, material_id, material_code, quantity, designator, remark, match_status
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const it of items) {
-      insert.run(
-        bomId,
-        it.lineNo,
-        it.materialId,
-        it.materialCode,
-        it.quantity,
-        it.designator,
-        it.remark,
-        it.matchStatus
-      );
-    }
-    if (body.confirmedMatch) {
-      saveAliasesForItems(items);
-    }
+    const bomId = insertBomRecord(db, {
+      bomName,
+      version,
+      productId,
+      sourceFilePath,
+      sourceFileName: body.sourceFileName ? String(body.sourceFileName).trim() : null,
+      remark: body.remark ? String(body.remark).trim() : null,
+      userId,
+      items,
+      confirmedMatch,
+    });
     db.exec('COMMIT');
     return getBom(bomId);
   } catch (err) {
@@ -211,33 +234,72 @@ export function createBom(body, userId) {
   }
 }
 
-/** 重新导入：归档旧版并新建同名下一版本，或显式传 version */
+/** 重新导入：归档当前版，按新文件生成下一版本（已开生产单仍用旧版快照） */
 export function reimportBom(id, body, userId) {
   const current = getDb().prepare('SELECT * FROM boms WHERE id = ?').get(Number(id));
   if (!current) throw new AppError('BOM 不存在', 404);
+  if (!Array.isArray(body.items) || !body.items.length) {
+    throw new AppError('BOM 明细不能为空', 400);
+  }
 
-  const nextVersion =
-    String(body.version || '').trim() ||
-    `V${Date.now().toString().slice(-6)}`;
+  const bomName = String(body.bomName || current.bom_name).trim();
+  if (!bomName) throw new AppError('BOM 名称不能为空', 400);
+  const version = String(body.version || '').trim() || bumpBomVersion(current.version);
+  let productId =
+    body.productId !== undefined
+      ? body.productId === null || body.productId === ''
+        ? null
+        : Number(body.productId)
+      : current.product_id;
+  if (productId) {
+    const p = getDb().prepare('SELECT id FROM products WHERE id = ?').get(productId);
+    if (!p) throw new AppError('关联产品不存在', 400);
+  }
 
-  getDb()
-    .prepare(
+  const confirmedMatch = !!body.confirmedMatch;
+  const items = confirmedMatch
+    ? finalizeMatchedItems(body.items)
+    : resolveItems(body.items);
+
+  let sourceFilePath = current.source_file_path;
+  let sourceFileName = current.source_file_name;
+  if (body.sourceFileBase64) {
+    sourceFilePath = saveBase64File(
+      'bom',
+      body.sourceFileName || current.source_file_name || 'bom.xlsx',
+      body.sourceFileBase64
+    );
+    sourceFileName = body.sourceFileName
+      ? String(body.sourceFileName).trim()
+      : current.source_file_name;
+  }
+
+  const db = getDb();
+  db.exec('BEGIN');
+  try {
+    db.prepare(
       `UPDATE boms SET status='archived', updated_at=datetime('now','localtime') WHERE id=?`
-    )
-    .run(Number(id));
-
-  return createBom(
-    {
-      bomName: body.bomName || current.bom_name,
-      version: nextVersion,
-      productId: body.productId !== undefined ? body.productId : current.product_id,
-      remark: body.remark !== undefined ? body.remark : current.remark,
-      items: body.items,
-      sourceFileName: body.sourceFileName,
-      sourceFileBase64: body.sourceFileBase64,
-    },
-    userId
-  );
+    ).run(Number(id));
+    const bomId = insertBomRecord(db, {
+      bomName,
+      version,
+      productId,
+      sourceFilePath,
+      sourceFileName,
+      remark:
+        body.remark !== undefined
+          ? String(body.remark || '').trim() || null
+          : current.remark,
+      userId,
+      items,
+      confirmedMatch,
+    });
+    db.exec('COMMIT');
+    return getBom(bomId);
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function updateBomMeta(id, body) {

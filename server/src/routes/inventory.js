@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { ok } from '../utils/response.js';
 import { authenticate, authorize } from '../middleware/auth.js';
-import { listInventory } from '../services/stockQueryService.js';
+import { listInventory, listInventoryFilterOptions } from '../services/stockQueryService.js';
 import { convertMaterialStock, listBatchesByMaterial } from '../services/inventoryService.js';
 import { AppError } from '../utils/AppError.js';
 
@@ -11,6 +11,15 @@ router.use(authenticate);
 router.get('/', (req, res, next) => {
   try {
     return ok(res, listInventory(req.query));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** 库存表头筛选项 */
+router.get('/filter-options', (req, res, next) => {
+  try {
+    return ok(res, listInventoryFilterOptions());
   } catch (err) {
     return next(err);
   }

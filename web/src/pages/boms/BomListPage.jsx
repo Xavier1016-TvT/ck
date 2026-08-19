@@ -7,19 +7,21 @@ import {
   Popconfirm,
   Select,
   Space,
-  Table,
   Tag,
+  Tooltip,
   Typography,
   Upload,
   message,
 } from 'antd';
 import { PlusOutlined, ReloadOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
-import { useNavigate } from 'react-router-dom';
-import { createBom, deleteBom, fetchBoms, previewBomMatch } from '../../api/boms';
+import { useNavigate, useLocation } from 'react-router-dom';
+import Table from '../../components/StickyTable';
+import { createBom, deleteBom, fetchBoms, previewBomMatch, reimportBom } from '../../api/boms';
 import { createMaterial, fetchMaterials, suggestMaterialCode } from '../../api/materials';
 import { fetchCategories } from '../../api/meta';
 import { fetchProducts } from '../../api/products';
+import { packOptionsForSubcategory } from '../../constants/materialCodePack';
 import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
@@ -50,6 +52,9 @@ function MaterialSearchSelect({ value, label, onSelect, placeholder = '搜索编
         list.map((m) => ({
           value: m.id,
           label: `${m.materialCode}｜${m.spec || '-'}｜${m.package || '-'}`,
+          spec: m.spec,
+          package: m.package,
+          code: m.materialCode,
           material: m,
         }))
       );
@@ -62,7 +67,7 @@ function MaterialSearchSelect({ value, label, onSelect, placeholder = '搜索编
 
   const mergedOptions =
     value && label && !options.some((o) => o.value === value)
-      ? [{ value, label }, ...options]
+      ? [{ value, label, code: String(label).split('｜')[0] }, ...options]
       : options;
 
   return (
@@ -71,9 +76,27 @@ function MaterialSearchSelect({ value, label, onSelect, placeholder = '搜索编
       allowClear
       filterOption={false}
       placeholder={placeholder}
-      style={{ width: 220 }}
+      style={{ width: '100%' }}
+      popupMatchSelectWidth={false}
+      listHeight={360}
+      optionLabelProp="code"
       value={value || undefined}
       options={mergedOptions}
+      optionRender={(ori) => {
+        const m = ori.data?.material;
+        return (
+          <div style={{ lineHeight: 1.35, whiteSpace: 'normal', padding: '2px 0', userSelect: 'text' }}>
+            <div style={{ fontWeight: 600 }}>{m?.materialCode || ori.data?.code || ori.data?.label}</div>
+            <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
+              型号 {m?.spec || ori.data?.spec || '-'}
+            </div>
+            <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
+              规格 {m?.package || ori.data?.package || '-'}
+            </div>
+          </div>
+        );
+      }}
+      styles={{ popup: { root: { minWidth: 480, maxWidth: 720 } } }}
       notFoundContent={fetching ? '搜索中…' : '输入关键字搜索物料库'}
       onSearch={(kw) => {
         if (timerRef.current) clearTimeout(timerRef.current);
@@ -279,10 +302,18 @@ function statusTag(status) {
   return <Tag color="red">未找到</Tag>;
 }
 
+function bumpBomVersion(version) {
+  const v = String(version || 'V1').trim() || 'V1';
+  const m = v.match(/^(.*?)(\d+)$/);
+  if (m) return `${m[1]}${Number(m[2]) + 1}`;
+  return `${v}-2`;
+}
+
 export default function BomListPage() {
   const { user } = useAuth();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const navigate = useNavigate();
+  const location = useLocation();
   const [loading, setLoading] = useState(false);
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
@@ -290,6 +321,7 @@ export default function BomListPage() {
   const [pageSize, setPageSize] = useState(20);
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
+  const [reimportTarget, setReimportTarget] = useState(null);
   const [matchOpen, setMatchOpen] = useState(false);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -334,12 +366,51 @@ export default function BomListPage() {
       .catch(() => {});
   }, []);
 
+  function resetImportState() {
+    const empty = { items: [], fileName: '', base64: '', meta: null };
+    parsedRef.current = empty;
+    setParsed(empty);
+    setFileList([]);
+    setMatchLines([]);
+    setMatchSummary(null);
+  }
+
+  function openCreateImport() {
+    setReimportTarget(null);
+    form.resetFields();
+    form.setFieldsValue({ version: 'V1' });
+    resetImportState();
+    setOpen(true);
+  }
+
+  function openReimport(row) {
+    setReimportTarget(row);
+    form.resetFields();
+    form.setFieldsValue({
+      bomName: row.bomName,
+      version: bumpBomVersion(row.version),
+      productId: row.productId || undefined,
+    });
+    resetImportState();
+    setOpen(true);
+  }
+
+  useEffect(() => {
+    const row = location.state?.reimport;
+    if (!row?.id) return;
+    openReimport(row);
+    navigate(location.pathname, { replace: true, state: {} });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const categoryOptions = useMemo(
     () => (categories || []).map((c) => ({ value: c.code, label: c.label })),
     [categories]
   );
 
   const watchCreateCategory = Form.useWatch('category', createForm);
+  const watchCreateSubcategory = Form.useWatch('subcategory', createForm);
+  const createPackOptions = packOptionsForSubcategory(watchCreateSubcategory);
   const subcategoryOptions = useMemo(() => {
     const cat = (categories || []).find((c) => c.code === watchCreateCategory);
     return (cat?.children || []).map((name) => ({ value: name, label: name }));
@@ -400,13 +471,22 @@ export default function BomListPage() {
     setMatching(true);
     try {
       const result = await previewBomMatch({ items: current.items });
-      const lines = (result.lines || []).map((line) => ({
-        ...line,
-        key: `${line.lineNo}-${line.bomSpec || ''}-${line.materialCodeIn || ''}`,
-        uiStatus: line.status,
-        selectedMaterialId: line.selectedMaterialId,
-        selectedMaterialCode: line.selectedMaterialCode,
-      }));
+      const lines = (result.lines || []).map((line) => {
+        const cands = line.candidates || [];
+        const selected =
+          cands.find((c) => c.id === line.selectedMaterialId) ||
+          (line.status === 'auto' ? cands[0] : null);
+        return {
+          ...line,
+          key: `${line.lineNo}-${line.bomSpec || ''}-${line.materialCodeIn || ''}`,
+          uiStatus: line.status,
+          selectedMaterialId: line.selectedMaterialId,
+          selectedMaterialCode: line.selectedMaterialCode,
+          selectedSpec: selected?.spec || null,
+          selectedPackage: selected?.package || null,
+          reselecting: false,
+        };
+      });
       setMatchLines(lines);
       setMatchSummary(result.summary);
       const withMeta = { ...current, meta: values };
@@ -428,7 +508,10 @@ export default function BomListPage() {
               ...l,
               selectedMaterialId: material.id,
               selectedMaterialCode: material.materialCode,
+              selectedSpec: material.spec || null,
+              selectedPackage: material.package || null,
               uiStatus: 'resolved',
+              reselecting: false,
               matchReason: l.selectedMaterialId === material.id ? l.matchReason : '手动对料',
             }
           : l
@@ -456,10 +539,14 @@ export default function BomListPage() {
     try {
       let materialCode = values.materialCode;
       if (!materialCode) {
+        if (packOptionsForSubcategory(values.subcategory) && !values.pack) {
+          message.warning('请先选择包装（小盘/大盘/托盘）');
+          return;
+        }
         const sug = await suggestMaterialCode({
           category: values.category,
           subcategory: values.subcategory,
-          brand: values.brand,
+          pack: values.pack,
         });
         materialCode = sug.materialCode;
       }
@@ -476,7 +563,10 @@ export default function BomListPage() {
                 ...l,
                 selectedMaterialId: created.id,
                 selectedMaterialCode: created.materialCode,
+                selectedSpec: created.spec || values.spec || null,
+                selectedPackage: created.package || values.package || null,
                 uiStatus: 'created',
+                reselecting: false,
               }
             : l
         )
@@ -513,7 +603,7 @@ export default function BomListPage() {
         bomPackage: l.bomPackage,
         saveAlias: true,
       }));
-      const created = await createBom({
+      const payload = {
         bomName: meta.bomName,
         version: meta.version,
         productId: meta.productId || undefined,
@@ -522,11 +612,19 @@ export default function BomListPage() {
         confirmedMatch: true,
         sourceFileName: current.fileName,
         sourceFileBase64: current.base64,
-      });
-      message.success('BOM 已保存，匹配关系已写入别名表');
+      };
+      const saved = reimportTarget?.id
+        ? await reimportBom(reimportTarget.id, payload)
+        : await createBom(payload);
+      message.success(
+        reimportTarget?.id
+          ? `已重新导入，旧版 ${reimportTarget.version} 已归档，当前 ${saved.version}`
+          : 'BOM 已保存，匹配关系已写入别名表'
+      );
       setMatchOpen(false);
       setOpen(false);
-      navigate(`/boms/${created.id}`);
+      setReimportTarget(null);
+      navigate(`/boms/${saved.id}`);
     } catch (e) {
       message.error(e.message || '保存失败');
     } finally {
@@ -569,16 +667,7 @@ export default function BomListPage() {
           <Button
             type="primary"
             icon={<PlusOutlined />}
-            onClick={() => {
-              form.resetFields();
-              form.setFieldsValue({ version: 'V1' });
-              const empty = { items: [], fileName: '', base64: '', meta: null };
-              parsedRef.current = empty;
-              setParsed(empty);
-              setFileList([]);
-              setMatchLines([]);
-              setOpen(true);
-            }}
+            onClick={openCreateImport}
           >
             导入 BOM
           </Button>
@@ -599,7 +688,13 @@ export default function BomListPage() {
         }}
         columns={[
           { title: '名称', dataIndex: 'bomName' },
-          { title: '版本', dataIndex: 'version', width: 100 },
+          { title: '版本', dataIndex: 'version', width: 80 },
+          {
+            title: '录入日期',
+            dataIndex: 'createdAt',
+            width: 110,
+            render: (v) => (v ? String(v).slice(0, 10) : '-'),
+          },
           {
             title: '产品',
             render: (_, r) => (r.productCode ? `${r.productCode} ${r.productName || ''}` : '-'),
@@ -619,29 +714,34 @@ export default function BomListPage() {
           },
           {
             title: '操作',
-            width: 160,
+            width: 240,
             render: (_, row) => (
               <Space>
                 <Button type="link" onClick={() => navigate(`/boms/${row.id}`)}>
                   明细
                 </Button>
                 {canEdit ? (
-                  <Popconfirm
-                    title="确认删除？"
-                    onConfirm={async () => {
-                      try {
-                        await deleteBom(row.id);
-                        message.success('已删除');
-                        load();
-                      } catch (e) {
-                        message.error(e.message);
-                      }
-                    }}
-                  >
-                    <Button type="link" danger>
-                      删除
+                  <>
+                    <Button type="link" onClick={() => openReimport(row)}>
+                      重新导入
                     </Button>
-                  </Popconfirm>
+                    <Popconfirm
+                      title="确认删除？"
+                      onConfirm={async () => {
+                        try {
+                          await deleteBom(row.id);
+                          message.success('已删除');
+                          load();
+                        } catch (e) {
+                          message.error(e.message);
+                        }
+                      }}
+                    >
+                      <Button type="link" danger>
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  </>
                 ) : null}
               </Space>
             ),
@@ -650,13 +750,22 @@ export default function BomListPage() {
       />
 
       <Modal
-        title="导入 BOM — 上传文件"
+        title={reimportTarget ? `重新导入 BOM — ${reimportTarget.bomName} / ${reimportTarget.version}` : '导入 BOM — 上传文件'}
         open={open}
-        onCancel={() => setOpen(false)}
+        onCancel={() => {
+          setOpen(false);
+          setReimportTarget(null);
+        }}
         width={640}
         destroyOnHidden
         footer={[
-          <Button key="cancel" onClick={() => setOpen(false)}>
+          <Button
+            key="cancel"
+            onClick={() => {
+              setOpen(false);
+              setReimportTarget(null);
+            }}
+          >
             取消
           </Button>,
           <Button
@@ -674,7 +783,16 @@ export default function BomListPage() {
           <Form.Item name="bomName" label="BOM 名称" rules={[{ required: true }]}>
             <Input />
           </Form.Item>
-          <Form.Item name="version" label="版本" rules={[{ required: true }]}>
+          <Form.Item
+            name="version"
+            label="版本"
+            rules={[{ required: true }]}
+            extra={
+              reimportTarget
+                ? `重新导入会归档旧版 ${reimportTarget.version}，保存为这个新版本。已开的生产单仍用旧版快照。`
+                : undefined
+            }
+          >
             <Input />
           </Form.Item>
           <Form.Item name="productId" label="关联产品（可选）">
@@ -722,7 +840,7 @@ export default function BomListPage() {
       </Modal>
 
       <Modal
-        title="导入 BOM — 匹配结果确认"
+        title={reimportTarget ? '重新导入 BOM — 匹配结果确认' : '导入 BOM — 匹配结果确认'}
         open={matchOpen}
         onCancel={() => setMatchOpen(false)}
         width="92vw"
@@ -740,7 +858,8 @@ export default function BomListPage() {
             disabled={pendingCount > 0}
             onClick={confirmSaveBom}
           >
-            确认保存 BOM{pendingCount ? `（剩 ${pendingCount} 行待处理）` : ''}
+            确认保存{reimportTarget ? '新版本' : ' BOM'}
+            {pendingCount ? `（剩 ${pendingCount} 行待处理）` : ''}
           </Button>,
         ]}
       >
@@ -758,6 +877,7 @@ export default function BomListPage() {
         <Table
           size="small"
           rowKey="key"
+          sticky={false}
           scroll={{ y: 'calc(100vh - 320px)', x: 1280 }}
           dataSource={matchLines}
           pagination={false}
@@ -804,18 +924,65 @@ export default function BomListPage() {
             {
               title: '系统编码',
               width: 120,
-              render: (_, r) => r.selectedMaterialCode || '-',
+              ellipsis: true,
+              render: (_, r) => {
+                const code = r.selectedMaterialCode;
+                if (!code) return '-';
+                const hit = (r.candidates || []).find((c) => c.id === r.selectedMaterialId);
+                const spec = r.selectedSpec || hit?.spec || '-';
+                const pkg = r.selectedPackage || hit?.package || '-';
+                return (
+                  <Tooltip
+                    placement="topLeft"
+                    styles={{ root: { maxWidth: 420 } }}
+                    title={
+                      <div style={{ lineHeight: 1.5 }}>
+                        <div>档案型号：{spec || '-'}</div>
+                        <div>档案规格：{pkg || '-'}</div>
+                      </div>
+                    }
+                  >
+                    <span style={{ cursor: 'help' }}>{code}</span>
+                  </Tooltip>
+                );
+              },
             },
             {
               title: '操作',
-              width: 340,
+              width: 220,
               fixed: 'right',
-              render: (_, r) => (
+              render: (_, r) => {
+                const selected = Boolean(r.selectedMaterialId);
+                const showCandidates =
+                  !selected &&
+                  (r.status === 'multiple' || (r.candidates || []).length > 1);
+
+                if (selected && !r.reselecting) {
+                  return (
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0 }}
+                      onClick={() =>
+                        setMatchLines((prev) =>
+                          prev.map((l) => (l.key === r.key ? { ...l, reselecting: true } : l))
+                        )
+                      }
+                    >
+                      改选
+                    </Button>
+                  );
+                }
+
+                return (
                 <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                  {(r.status === 'multiple' || (r.candidates || []).length > 1) && (
+                  {showCandidates && (
                     <Select
-                      style={{ width: '100%', maxWidth: 320 }}
+                      style={{ width: '100%' }}
+                      popupMatchSelectWidth={false}
+                      listHeight={320}
                       placeholder="从候选中选择"
+                      optionLabelProp="code"
                       value={
                         (r.candidates || []).some((c) => c.id === r.selectedMaterialId)
                           ? r.selectedMaterialId
@@ -823,8 +990,24 @@ export default function BomListPage() {
                       }
                       options={(r.candidates || []).map((c) => ({
                         value: c.id,
+                        code: c.materialCode,
                         label: `${c.materialCode}｜${c.spec || '-'}｜${c.package || '-'}`,
+                        spec: c.spec,
+                        package: c.package,
+                        material: c,
                       }))}
+                      optionRender={(ori) => (
+                        <div style={{ lineHeight: 1.35, whiteSpace: 'normal', padding: '2px 0', userSelect: 'text' }}>
+                          <div style={{ fontWeight: 600 }}>{ori.data?.code}</div>
+                          <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
+                            型号 {ori.data?.spec || '-'}
+                          </div>
+                          <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
+                            规格 {ori.data?.package || '-'}
+                          </div>
+                        </div>
+                      )}
+                      styles={{ popup: { root: { minWidth: 480, maxWidth: 720 } } }}
                       onChange={(id) => {
                         const c = (r.candidates || []).find((x) => x.id === id);
                         if (c) selectCandidate(r.key, c);
@@ -835,7 +1018,7 @@ export default function BomListPage() {
                     value={r.selectedMaterialId}
                     label={
                       r.selectedMaterialCode
-                        ? `${r.selectedMaterialCode}｜${r.bomSpec || '-'}｜${r.bomPackage || '-'}`
+                        ? `${r.selectedMaterialCode}｜${r.selectedSpec || '-'}｜${r.selectedPackage || '-'}`
                         : undefined
                     }
                     placeholder="手动搜索对料（编码/型号/规格）"
@@ -847,7 +1030,8 @@ export default function BomListPage() {
                     </Button>
                   ) : null}
                 </Space>
-              ),
+                );
+              },
             },
           ]}
         />
@@ -863,20 +1047,32 @@ export default function BomListPage() {
         width={560}
       >
         <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-          创建后自动绑定到当前 BOM 行，并写入 MaterialAlias 别名表。
+          创建后自动绑定到当前 BOM 行。编码按已有档案续编（IC 请先选托盘/小盘/大盘）。
         </Text>
         <Form form={createForm} layout="vertical">
           <Form.Item name="category" label="分类" rules={[{ required: true }]}>
             <Select
               options={categoryOptions}
-              onChange={() => createForm.setFieldValue('subcategory', undefined)}
+              onChange={() => createForm.setFieldsValue({ subcategory: undefined, pack: undefined })}
             />
           </Form.Item>
           <Form.Item name="subcategory" label="子分类" rules={[{ required: true }]}>
-            <Select options={subcategoryOptions} />
+            <Select
+              options={subcategoryOptions}
+              onChange={() => createForm.setFieldValue('pack', undefined)}
+            />
           </Form.Item>
-          <Form.Item name="brand" label="品牌" rules={[{ required: true, message: '生成编码需要品牌' }]}>
-            <Input />
+          {createPackOptions ? (
+            <Form.Item
+              name="pack"
+              label="包装"
+              extra="电感/二极管/MOS/IC 编码带小盘-X、大盘-D、托盘-T"
+            >
+              <Select options={createPackOptions} placeholder="请选择包装后再自动生成编码" />
+            </Form.Item>
+          ) : null}
+          <Form.Item name="brand" label="属性">
+            <Input placeholder="可选，不参与编码" />
           </Form.Item>
           <Form.Item name="materialName" label="名称" hidden>
             <Input />
@@ -888,7 +1084,7 @@ export default function BomListPage() {
             <Input placeholder="对应 BOM「规格」" />
           </Form.Item>
           <Form.Item name="materialCode" label="编码（可空，空则自动生成）">
-            <Input placeholder="留空则自动生成" />
+            <Input placeholder="留空则按已有档案续编，如 SI-T0036" />
           </Form.Item>
         </Form>
       </Modal>

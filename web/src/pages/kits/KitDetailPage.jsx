@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, Popconfirm, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Popconfirm, Space, Tag, Typography, message } from 'antd';
+import Table from '../../components/StickyTable';
 import { useNavigate, useParams } from 'react-router-dom';
 import { cancelKit, fetchKit, issueKit } from '../../api/kits';
 import { useAuth } from '../../auth/AuthContext';

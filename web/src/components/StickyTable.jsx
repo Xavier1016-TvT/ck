@@ -1,0 +1,30 @@
+import { Table } from 'antd';
+import { PAGE_HEADER_HEIGHT } from '../constants/layout';
+
+function hasInnerYScroll(scroll) {
+  return Boolean(scroll && typeof scroll === 'object' && scroll.y != null);
+}
+
+/**
+ * 长列表默认固定表头：页面滚动时列名始终贴在顶栏下方，并与数据列对齐。
+ * 弹层 / 展开行等嵌套表传入 sticky={false}；已设 scroll.y 的表保持内部滚动，不再叠一层页面吸顶。
+ */
+export default function StickyTable({ sticky, scroll, className, ...rest }) {
+  const resolvedSticky = (() => {
+    if (sticky === false) return false;
+    if (sticky === undefined && hasInnerYScroll(scroll)) return false;
+    if (sticky === true || sticky === undefined) {
+      return { offsetHeader: PAGE_HEADER_HEIGHT };
+    }
+    return { offsetHeader: PAGE_HEADER_HEIGHT, ...sticky };
+  })();
+
+  return (
+    <Table
+      {...rest}
+      scroll={scroll}
+      sticky={resolvedSticky}
+      className={['app-sticky-table', className].filter(Boolean).join(' ')}
+    />
+  );
+}

@@ -7,12 +7,12 @@ import {
   Popconfirm,
   Select,
   Space,
-  Table,
   Tag,
   Typography,
   message,
 } from 'antd';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
+import Table from '../../components/StickyTable';
 import { createUser, deleteUser, fetchUsers, resetUserPassword, updateUser } from '../../api/users';
 import { useAuth } from '../../auth/AuthContext';
 

@@ -30,6 +30,7 @@ function mapOrder(row, items = []) {
       bookQuantity: it.book_quantity,
       actualQuantity: it.actual_quantity,
       diffQuantity: Number(it.actual_quantity) - Number(it.book_quantity),
+      locationRemark: it.location_remark,
       remark: it.remark,
       currentQty: it.current_qty,
     })),
@@ -74,6 +75,7 @@ function validateItems(items) {
       materialId,
       bookQuantity,
       actualQuantity,
+      locationRemark: it.locationRemark ? String(it.locationRemark).trim() : null,
       remark: it.remark ? String(it.remark).trim() : null,
     };
   });
@@ -99,6 +101,7 @@ export function listAdjusts(query = {}) {
     where.push(
       `(
         IFNULL(o.reason,'') LIKE ?
+        OR IFNULL(o.warehouse_remark,'') LIKE ?
         OR EXISTS (
           SELECT 1 FROM adjust_items ai2
           JOIN materials m2 ON m2.id = ai2.material_id
@@ -108,13 +111,14 @@ export function listAdjusts(query = {}) {
               OR m2.material_name LIKE ?
               OR IFNULL(m2.spec,'') LIKE ?
               OR IFNULL(m2.package,'') LIKE ?
+              OR IFNULL(ai2.location_remark,'') LIKE ?
               OR IFNULL(ai2.remark,'') LIKE ?
             )
         )
       )`
     );
     const like = `%${q}%`;
-    params.push(like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -125,8 +129,9 @@ export function listAdjusts(query = {}) {
   const rows = db
     .prepare(
       `SELECT o.id AS order_id, o.order_no, o.status, o.adjust_type, o.reason, o.created_at,
+              o.warehouse_remark,
               cnt.item_count,
-              ai.id AS item_id, ai.book_quantity, ai.actual_quantity, ai.remark,
+              ai.id AS item_id, ai.book_quantity, ai.actual_quantity, ai.location_remark, ai.remark,
               m.material_code, m.material_name, m.spec, m.package
        FROM adjust_orders o
        LEFT JOIN (
@@ -165,7 +170,9 @@ export function listAdjusts(query = {}) {
         diffQuantity: single
           ? Number(r.actual_quantity) - Number(r.book_quantity)
           : null,
+        locationRemark: single ? r.location_remark || r.warehouse_remark : r.warehouse_remark,
         remark: single ? r.remark : null,
+        warehouseRemark: r.warehouse_remark,
         createdAt: r.created_at,
       };
     }),
@@ -214,11 +221,19 @@ export function createAdjust(body, operatorId) {
       );
     const orderId = Number(result.lastInsertRowid);
     const insertItem = db.prepare(
-      `INSERT INTO adjust_items (adjust_order_id, material_id, book_quantity, actual_quantity, remark)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO adjust_items (
+         adjust_order_id, material_id, book_quantity, actual_quantity, location_remark, remark
+       ) VALUES (?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(orderId, it.materialId, it.bookQuantity, it.actualQuantity, it.remark);
+      insertItem.run(
+        orderId,
+        it.materialId,
+        it.bookQuantity,
+        it.actualQuantity,
+        it.locationRemark,
+        it.remark
+      );
     }
     db.exec('COMMIT');
     return getAdjust(orderId);
@@ -257,11 +272,19 @@ export function updateAdjust(id, body) {
     );
     db.prepare('DELETE FROM adjust_items WHERE adjust_order_id = ?').run(Number(id));
     const insertItem = db.prepare(
-      `INSERT INTO adjust_items (adjust_order_id, material_id, book_quantity, actual_quantity, remark)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO adjust_items (
+         adjust_order_id, material_id, book_quantity, actual_quantity, location_remark, remark
+       ) VALUES (?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(Number(id), it.materialId, it.bookQuantity, it.actualQuantity, it.remark);
+      insertItem.run(
+        Number(id),
+        it.materialId,
+        it.bookQuantity,
+        it.actualQuantity,
+        it.locationRemark,
+        it.remark
+      );
     }
     db.exec('COMMIT');
     return getAdjust(id);
@@ -387,11 +410,16 @@ export function importAdjust(body, operatorId) {
     const remarkParts = [row.remark ? String(row.remark).trim() : '', recipient ? `领用:${recipient}` : ''].filter(
       Boolean
     );
+    const locationRemark =
+      (row.locationRemark ? String(row.locationRemark).trim() : '') ||
+      (row.location ? String(row.location).trim() : '') ||
+      null;
 
     resolved.push({
       materialId: mat.id,
       bookQuantity: book,
       actualQuantity: actual,
+      locationRemark,
       remark: remarkParts.length ? remarkParts.join('；') : null,
     });
   });
@@ -403,11 +431,15 @@ export function importAdjust(body, operatorId) {
     );
   }
 
+  const locSet = [...new Set(resolved.map((it) => it.locationRemark).filter(Boolean))];
   const order = createAdjust(
     {
       adjustType: body.adjustType || 'inventory_check',
       reason: body.reason || '表格导入盘点',
-      warehouseRemark: body.warehouseRemark || '表格导入',
+      warehouseRemark:
+        (body.warehouseRemark ? String(body.warehouseRemark).trim() : '') ||
+        (locSet.length === 1 ? locSet[0] : '') ||
+        '表格导入',
       items: resolved,
     },
     operatorId

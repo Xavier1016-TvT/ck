@@ -6,10 +6,11 @@ import {
   getCategoryLabel,
   isValidCategory,
   isValidSubcategory,
-  normalizeBrandSlug,
   normalizeSubcategory,
+  packOptionsFor,
   resolveCategoryCode,
-  resolveTypeCode,
+  resolveMaterialCodePrefix,
+  resolvePackLetter,
 } from '../constants/categories.js';
 import { saveBase64File } from './uploadService.js';
 
@@ -449,10 +450,9 @@ function assertNoDuplicateContent(data, { excludeId = null, force = false } = {}
 }
 
 /**
- * 建议编码：
- * - 半成品/MOD：6 位 MD0001（大类M + 子类D + 4位流水）
- * - 填了属性：类别缩写-属性-流水（如 IC-TI-000001）
- * - 未填属性：类别缩写-流水（如 PCB-000001 / IC-000001）
+ * 建议编码（与属性无关，按已有档案流水续编）：
+ * 大类字母 + 子类字母 + 4 位流水，如 PR0001 / PC0001 / B10001 / MD0001。
+ * 电感、二极管、MOS、IC 中间加包装：PL-X0001、SI-T0001。
  */
 export function suggestMaterialCode(body = {}) {
   const category = resolveCategoryCode(body.category);
@@ -472,52 +472,55 @@ export function suggestMaterialCode(body = {}) {
     throw new AppError('子分类与分类不匹配', 400);
   }
 
-  // 半成品 → MD0001
-  if (category === 'mod') {
-    const letter1 = CATEGORY_LETTER.mod || 'M';
-    const letter2 = SUBCATEGORY_LETTER['mod:MOD'] || 'D';
-    const prefix = `${letter1}${letter2}`;
-    const serial = nextSerialForCodePrefix(prefix);
-    const materialCode = `${prefix}${String(serial).padStart(4, '0')}`;
-    return {
-      materialCode,
-      typeCode: prefix,
-      brandSlug: null,
-      serial,
-      prefix,
-      rule: '大类+子类+流水（半成品）',
-      example: 'MD0001',
-    };
+  const packOptions = packOptionsFor(category, subcategory);
+  const packLetter = resolvePackLetter(body.pack ?? body.packLetter ?? body.packing);
+  if (packOptions && !packLetter) {
+    const labels = packOptions.map((o) => o.label).join('/');
+    throw new AppError(`请先选择包装（${labels}）后再生成编码`, 400);
+  }
+  if (packLetter && packOptions && !packOptions.some((o) => o.value === packLetter)) {
+    throw new AppError('该子类不支持此包装', 400);
   }
 
-  const typeCode = resolveTypeCode(category, subcategory);
-  if (!typeCode) throw new AppError('无法识别类别缩写，请选择分类/子类', 400);
+  const prefix = resolveMaterialCodePrefix(category, subcategory, packLetter);
+  if (!prefix) throw new AppError('无法识别编码前缀，请选择分类/子类', 400);
 
-  const brandSlug = normalizeBrandSlug(body.brand ?? body.manufacturer);
-  const prefix = brandSlug ? `${typeCode}-${brandSlug}-` : `${typeCode}-`;
-  const serial = nextSerialForCodePrefix(prefix);
-  const materialCode = `${prefix}${String(serial).padStart(6, '0')}`;
+  const serial = nextSerialForCodePrefix(prefix, { alsoProducts: prefix === 'A1' });
+  const materialCode = `${prefix}${String(serial).padStart(4, '0')}`;
+  const letter1 = CATEGORY_LETTER[category];
+  const letter2 = SUBCATEGORY_LETTER[`${category}:${subcategory}`];
 
   return {
     materialCode,
-    typeCode,
-    brandSlug: brandSlug || null,
+    typeCode: prefix,
     serial,
     prefix,
-    rule: brandSlug ? '类别-属性-流水号' : '类别-流水号',
-    example: brandSlug ? `${typeCode}-${brandSlug}-000001` : `${typeCode}-000001`,
+    pack: packLetter || null,
+    rule: packLetter
+      ? `大类+子类+包装+流水（${letter1}${letter2}-${packLetter}）`
+      : `大类+子类+流水（${letter1}${letter2}）`,
+    example: materialCode,
   };
 }
 
-function nextSerialForCodePrefix(prefix) {
+function nextSerialForCodePrefix(prefix, { alsoProducts = false } = {}) {
   const db = getDb();
   const like = `${prefix.replace(/%/g, '\\%').replace(/_/g, '\\_')}%`;
   const rows = db
     .prepare(
-      `SELECT material_code FROM materials
+      `SELECT material_code AS code FROM materials
        WHERE material_code LIKE ? ESCAPE '\\'`
     )
     .all(like);
+  if (alsoProducts) {
+    const productRows = db
+      .prepare(
+        `SELECT product_code AS code FROM products
+         WHERE product_code LIKE ? ESCAPE '\\'`
+      )
+      .all(like);
+    rows.push(...productRows);
+  }
 
   let max = 0;
   const re = new RegExp(
@@ -525,7 +528,7 @@ function nextSerialForCodePrefix(prefix) {
     'i'
   );
   for (const row of rows) {
-    const m = String(row.material_code || '').match(re);
+    const m = String(row.code || '').match(re);
     if (!m) continue;
     const n = Number(m[1]);
     if (Number.isFinite(n) && n > max) max = n;
@@ -574,9 +577,31 @@ export function listMaterials(query = {}) {
     const like = `%${keyword}%`;
     params.push(like, like, like, like, like, like);
   }
-  if (query.category) {
-    where.push('m.category = ?');
-    params.push(resolveCategoryCode(query.category));
+  const categoryVals = parseFilterList(query.category).map((c) => resolveCategoryCode(c));
+  if (categoryVals.length) {
+    where.push(`m.category IN (${categoryVals.map(() => '?').join(',')})`);
+    params.push(...categoryVals);
+  }
+
+  const packageVals = parseFilterList(query.package);
+  if (packageVals.length) {
+    where.push(`IFNULL(TRIM(m.package), '') IN (${packageVals.map(() => '?').join(',')})`);
+    params.push(...packageVals);
+  }
+  const specVals = parseFilterList(query.spec);
+  if (specVals.length) {
+    where.push(`IFNULL(TRIM(m.spec), '') IN (${specVals.map(() => '?').join(',')})`);
+    params.push(...specVals);
+  }
+  const subVals = parseFilterList(query.subcategory);
+  if (subVals.length) {
+    where.push(`IFNULL(TRIM(m.subcategory), '') IN (${subVals.map(() => '?').join(',')})`);
+    params.push(...subVals);
+  }
+  const brandVals = parseFilterList(query.brand || query.manufacturer);
+  if (brandVals.length) {
+    where.push(`IFNULL(TRIM(m.manufacturer), '') IN (${brandVals.map(() => '?').join(',')})`);
+    params.push(...brandVals);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -636,6 +661,59 @@ export function listMaterials(query = {}) {
         ? 'usage'
         : 'code',
   };
+}
+
+function parseFilterList(raw) {
+  if (raw == null || raw === '') return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(',');
+  return [...new Set(arr.map((v) => String(v).trim()).filter(Boolean))];
+}
+
+/** 档案表头筛选项（去重） */
+export function listMaterialFilterOptions(query = {}) {
+  const db = getDb();
+  const where = [];
+  const params = [];
+  if (query.category) {
+    where.push('category = ?');
+    params.push(resolveCategoryCode(query.category));
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+  const packages = db
+    .prepare(
+      `SELECT DISTINCT TRIM(package) AS v FROM materials
+       ${whereSql ? `${whereSql} AND` : 'WHERE'} IFNULL(TRIM(package), '') != ''
+       ORDER BY v COLLATE NOCASE LIMIT 800`
+    )
+    .all(...params)
+    .map((r) => r.v);
+  const specs = db
+    .prepare(
+      `SELECT DISTINCT TRIM(spec) AS v FROM materials
+       ${whereSql ? `${whereSql} AND` : 'WHERE'} IFNULL(TRIM(spec), '') != ''
+       ORDER BY v COLLATE NOCASE LIMIT 800`
+    )
+    .all(...params)
+    .map((r) => r.v);
+  const subcategories = db
+    .prepare(
+      `SELECT DISTINCT TRIM(subcategory) AS v FROM materials
+       ${whereSql ? `${whereSql} AND` : 'WHERE'} IFNULL(TRIM(subcategory), '') != ''
+       ORDER BY v COLLATE NOCASE LIMIT 400`
+    )
+    .all(...params)
+    .map((r) => r.v);
+  const brands = db
+    .prepare(
+      `SELECT DISTINCT TRIM(manufacturer) AS v FROM materials
+       ${whereSql ? `${whereSql} AND` : 'WHERE'} IFNULL(TRIM(manufacturer), '') != ''
+       ORDER BY v COLLATE NOCASE LIMIT 400`
+    )
+    .all(...params)
+    .map((r) => r.v);
+
+  return { packages, specs, subcategories, brands };
 }
 
 export function getMaterialById(id) {

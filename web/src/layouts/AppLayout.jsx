@@ -25,6 +25,7 @@ import {
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
+import { PAGE_HEADER_HEIGHT } from '../constants/layout';
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -250,7 +251,15 @@ export default function AppLayout() {
         theme="light"
         width={220}
         trigger={null}
-        style={{ borderRight: `1px solid ${token.colorBorderSecondary}` }}
+        className="app-sider"
+        style={{
+          borderRight: `1px solid ${token.colorBorderSecondary}`,
+          position: 'sticky',
+          top: 0,
+          height: '100vh',
+          overflow: 'auto',
+          zIndex: 101,
+        }}
       >
         <div
           style={{
@@ -282,13 +291,19 @@ export default function AppLayout() {
       </Sider>
       <Layout>
         <Header
+          className="app-page-header"
           style={{
+            height: PAGE_HEADER_HEIGHT,
+            lineHeight: `${PAGE_HEADER_HEIGHT}px`,
             background: token.colorBgContainer,
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             paddingInline: 16,
+            position: 'sticky',
+            top: 0,
+            zIndex: 100,
           }}
         >
           <Space>

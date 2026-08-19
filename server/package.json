@@ -13,6 +13,7 @@
     "db:backup": "node scripts/backup-db-file.js",
     "db:backup:remote": "node scripts/backup-db-file.js --remote",
     "db:restore": "node scripts/restore-db-file.js",
+    "seed:demo": "node scripts/seed-demo-data.js",
     "predeploy:check": "node scripts/pre-deploy-check.js --strict-prod-path",
     "predeploy:check:local": "node scripts/pre-deploy-check.js --local"
   },

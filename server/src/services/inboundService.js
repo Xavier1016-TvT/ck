@@ -2,10 +2,15 @@ import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
 import { applyInboundToBatch, getInventoryQty } from './inventoryService.js';
+import {
+  loadCorrectionsForInbound,
+  optionalItemRefId,
+  validateInboundCorrectionRef,
+} from './correctionRef.js';
 
 const TYPE_LABEL = { purchase: '采购入', return: '退料入', other: '其他入' };
 
-function mapOrder(row, items = []) {
+function mapOrder(row, items = [], extras = {}) {
   if (!row) return null;
   const mappedItems = items.map((it) => ({
     id: it.id,
@@ -19,6 +24,9 @@ function mapOrder(row, items = []) {
     supplierName: it.supplier_name,
     brand: it.brand,
     expressNo: it.express_no,
+    locationRemark: it.location_remark,
+    refInboundItemId: it.ref_inbound_item_id ?? null,
+    refOutboundItemId: it.ref_outbound_item_id ?? null,
     remark: it.remark,
     currentQty: it.current_qty,
   }));
@@ -33,12 +41,20 @@ function mapOrder(row, items = []) {
     inboundTypeLabel: TYPE_LABEL[row.inbound_type] || row.inbound_type,
     supplierName: supplierFromItems || row.supplier_name || null,
     warehouseRemark: row.warehouse_remark,
+    refInboundOrderId: row.ref_inbound_order_id ?? null,
+    refInboundOrderNo: row.ref_inbound_order_no ?? null,
+    refOutboundOrderId: row.ref_outbound_order_id ?? null,
+    refOutboundOrderNo: row.ref_outbound_order_no ?? null,
+    correctionType: row.correction_type ?? null,
     status: row.status,
     operatorId: row.operator_id,
     operatorName: row.operator_name || null,
     confirmedAt: row.confirmed_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    correctionAddCount: extras.correctionAddCount ?? null,
+    correctionCutCount: extras.correctionCutCount ?? null,
+    corrections: extras.corrections ?? null,
     items: mappedItems,
   };
 }
@@ -77,6 +93,9 @@ function validateItems(items) {
       supplierName: it.supplierName ? String(it.supplierName).trim() : null,
       brand: it.brand ? String(it.brand).trim() : null,
       expressNo: it.expressNo ? String(it.expressNo).trim() : null,
+      locationRemark: it.locationRemark ? String(it.locationRemark).trim() : null,
+      refInboundItemId: optionalItemRefId(it.refInboundItemId),
+      refOutboundItemId: optionalItemRefId(it.refOutboundItemId),
       remark: it.remark ? String(it.remark).trim() : null,
     };
   });
@@ -101,23 +120,28 @@ export function listInbounds(query = {}) {
   const q = String(query.q || '').trim();
   if (q) {
     where.push(
-      `EXISTS (
-        SELECT 1 FROM inbound_items ii2
-        JOIN materials m2 ON m2.id = ii2.material_id
-        WHERE ii2.inbound_order_id = o.id
-          AND (
-            m2.material_code LIKE ?
-            OR m2.material_name LIKE ?
-            OR IFNULL(m2.spec,'') LIKE ?
-            OR IFNULL(m2.package,'') LIKE ?
-            OR IFNULL(ii2.supplier_name,'') LIKE ?
-            OR IFNULL(ii2.brand,'') LIKE ?
-            OR IFNULL(ii2.express_no,'') LIKE ?
-          )
+      `(
+        IFNULL(o.warehouse_remark,'') LIKE ?
+        OR o.order_no LIKE ?
+        OR EXISTS (
+          SELECT 1 FROM inbound_items ii2
+          JOIN materials m2 ON m2.id = ii2.material_id
+          WHERE ii2.inbound_order_id = o.id
+            AND (
+              m2.material_code LIKE ?
+              OR m2.material_name LIKE ?
+              OR IFNULL(m2.spec,'') LIKE ?
+              OR IFNULL(m2.package,'') LIKE ?
+              OR IFNULL(ii2.supplier_name,'') LIKE ?
+              OR IFNULL(ii2.brand,'') LIKE ?
+              OR IFNULL(ii2.express_no,'') LIKE ?
+              OR IFNULL(ii2.location_remark,'') LIKE ?
+            )
+        )
       )`
     );
     const like = `%${q}%`;
-    params.push(like, like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like, like, like);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -128,12 +152,22 @@ export function listInbounds(query = {}) {
   const rows = db
     .prepare(
       `SELECT o.id AS order_id, o.order_no, o.status, o.inbound_type, o.created_at,
-              cnt.item_count,
-              ii.id AS item_id, ii.quantity, ii.supplier_name, ii.brand, ii.express_no, ii.remark,
+              o.warehouse_remark, o.ref_inbound_order_id, o.ref_outbound_order_id, o.correction_type,
+              ref_in.order_no AS ref_inbound_order_no,
+              ref_out.order_no AS ref_outbound_order_no,
+              (SELECT COUNT(*) FROM inbound_orders c
+               WHERE c.ref_inbound_order_id = o.id AND c.correction_type = 'add') AS correction_add_count,
+              (SELECT COUNT(*) FROM outbound_orders c
+               WHERE c.ref_inbound_order_id = o.id AND c.correction_type = 'cut') AS correction_cut_count,
+              cnt.item_count, cnt.total_qty,
+              ii.id AS item_id, ii.material_id, ii.quantity, ii.supplier_name, ii.brand, ii.express_no,
+              ii.location_remark, ii.remark,
               m.material_code, m.material_name, m.spec, m.package
        FROM inbound_orders o
+       LEFT JOIN inbound_orders ref_in ON ref_in.id = o.ref_inbound_order_id
+       LEFT JOIN outbound_orders ref_out ON ref_out.id = o.ref_outbound_order_id
        LEFT JOIN (
-         SELECT inbound_order_id, COUNT(*) AS item_count
+         SELECT inbound_order_id, COUNT(*) AS item_count, SUM(quantity) AS total_qty
          FROM inbound_items
          GROUP BY inbound_order_id
        ) cnt ON cnt.inbound_order_id = o.id
@@ -158,15 +192,26 @@ export function listInbounds(query = {}) {
         status: r.status,
         inboundType: r.inbound_type,
         inboundTypeLabel: TYPE_LABEL[r.inbound_type] || r.inbound_type,
+        materialId: single ? r.material_id : null,
         materialCode: single ? r.material_code : null,
         materialName: single ? r.material_name : null,
         spec: single ? r.spec : null,
         package: single ? r.package : null,
         quantity: single ? r.quantity : null,
+        totalQuantity: r.total_qty != null ? Number(r.total_qty) : null,
         supplierName: single ? r.supplier_name : null,
         brand: single ? r.brand : null,
         expressNo: single ? r.express_no : null,
+        locationRemark: single ? r.location_remark || r.warehouse_remark : r.warehouse_remark,
         remark: single ? r.remark : null,
+        warehouseRemark: r.warehouse_remark,
+        refInboundOrderId: r.ref_inbound_order_id ?? null,
+        refInboundOrderNo: r.ref_inbound_order_no ?? null,
+        refOutboundOrderId: r.ref_outbound_order_id ?? null,
+        refOutboundOrderNo: r.ref_outbound_order_no ?? null,
+        correctionType: r.correction_type ?? null,
+        correctionAddCount: Number(r.correction_add_count || 0),
+        correctionCutCount: Number(r.correction_cut_count || 0),
         createdAt: r.created_at,
       };
     }),
@@ -179,14 +224,23 @@ export function listInbounds(query = {}) {
 export function getInbound(id) {
   const row = getDb()
     .prepare(
-      `SELECT o.*, u.display_name AS operator_name
+      `SELECT o.*, u.display_name AS operator_name,
+              ref_in.order_no AS ref_inbound_order_no,
+              ref_out.order_no AS ref_outbound_order_no
        FROM inbound_orders o
        LEFT JOIN users u ON u.id = o.operator_id
+       LEFT JOIN inbound_orders ref_in ON ref_in.id = o.ref_inbound_order_id
+       LEFT JOIN outbound_orders ref_out ON ref_out.id = o.ref_outbound_order_id
        WHERE o.id = ?`
     )
     .get(Number(id));
   if (!row) throw new AppError('入库单不存在', 404);
-  return mapOrder(row, loadItems(id));
+  const corrections = loadCorrectionsForInbound(id);
+  return mapOrder(row, loadItems(id), {
+    correctionAddCount: corrections.adds.length,
+    correctionCutCount: corrections.cuts.length,
+    corrections: corrections.all,
+  });
 }
 
 export function createInbound(body, operatorId) {
@@ -196,6 +250,7 @@ export function createInbound(body, operatorId) {
   }
   const items = validateItems(body.items || []);
   const db = getDb();
+  const correctionRef = validateInboundCorrectionRef(db, body);
 
   db.exec('BEGIN');
   try {
@@ -203,20 +258,25 @@ export function createInbound(body, operatorId) {
     const result = db
       .prepare(
         `INSERT INTO inbound_orders (
-          order_no, inbound_type, supplier_name, warehouse_remark, status, operator_id
-        ) VALUES (?, ?, NULL, ?, 'draft', ?)`
+          order_no, inbound_type, supplier_name, warehouse_remark,
+          ref_inbound_order_id, ref_outbound_order_id, correction_type, status, operator_id
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, 'draft', ?)`
       )
       .run(
         orderNo,
         inboundType,
         body.warehouseRemark ? String(body.warehouseRemark).trim() : null,
+        correctionRef.refInboundOrderId,
+        correctionRef.refOutboundOrderId,
+        correctionRef.correctionType,
         operatorId || null
       );
     const orderId = Number(result.lastInsertRowid);
     const insertItem = db.prepare(
       `INSERT INTO inbound_items (
-         inbound_order_id, material_id, quantity, lot_no, supplier_name, brand, express_no, remark
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         inbound_order_id, material_id, quantity, lot_no, supplier_name, brand, express_no,
+         location_remark, ref_inbound_item_id, ref_outbound_item_id, remark
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
       insertItem.run(
@@ -227,6 +287,9 @@ export function createInbound(body, operatorId) {
         it.supplierName,
         it.brand,
         it.expressNo,
+        it.locationRemark,
+        it.refInboundItemId,
+        it.refOutboundItemId,
         it.remark
       );
     }
@@ -267,8 +330,9 @@ export function updateInbound(id, body) {
     db.prepare('DELETE FROM inbound_items WHERE inbound_order_id = ?').run(Number(id));
     const insertItem = db.prepare(
       `INSERT INTO inbound_items (
-         inbound_order_id, material_id, quantity, lot_no, supplier_name, brand, express_no, remark
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         inbound_order_id, material_id, quantity, lot_no, supplier_name, brand, express_no,
+         location_remark, remark
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
       insertItem.run(
@@ -279,6 +343,7 @@ export function updateInbound(id, body) {
         it.supplierName,
         it.brand,
         it.expressNo,
+        it.locationRemark,
         it.remark
       );
     }
@@ -407,6 +472,10 @@ export function importInbound(body, operatorId) {
       (mat.manufacturer ? String(mat.manufacturer).trim() : '') ||
       null;
     const expressNo = row.expressNo ? String(row.expressNo).trim() : null;
+    const locationRemark =
+      (row.locationRemark ? String(row.locationRemark).trim() : '') ||
+      (row.location ? String(row.location).trim() : '') ||
+      null;
     const remark = row.remark ? String(row.remark).trim() : null;
 
     resolved.push({
@@ -415,6 +484,7 @@ export function importInbound(body, operatorId) {
       supplierName,
       brand,
       expressNo,
+      locationRemark,
       remark,
     });
   });
@@ -426,10 +496,14 @@ export function importInbound(body, operatorId) {
     );
   }
 
+  const locSet = [...new Set(resolved.map((it) => it.locationRemark).filter(Boolean))];
   const order = createInbound(
     {
       inboundType: body.inboundType || 'purchase',
-      warehouseRemark: body.warehouseRemark || '表格导入',
+      warehouseRemark:
+        (body.warehouseRemark ? String(body.warehouseRemark).trim() : '') ||
+        (locSet.length === 1 ? locSet[0] : '') ||
+        '表格导入',
       items: resolved,
     },
     operatorId

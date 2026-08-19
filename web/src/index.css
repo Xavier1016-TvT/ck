@@ -13,3 +13,15 @@ body {
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   background: #f5f7fa;
 }
+
+.app-page-header {
+  z-index: 100;
+}
+
+.app-sticky-table .ant-table-sticky-holder {
+  z-index: 30;
+}
+
+.app-sticky-table .ant-table-sticky-scroll {
+  z-index: 30;
+}

@@ -6,11 +6,12 @@ import {
   Select,
   Space,
   Switch,
-  Table,
+  Tag,
   Typography,
   Upload,
   message,
 } from 'antd';
+import Table from '../../components/StickyTable';
 import {
   SearchOutlined,
   PlusOutlined,
@@ -21,7 +22,9 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   fetchInventory,
+  fetchInventoryFilterOptions,
   fetchMaterialBatches,
+  fetchStockTransactions,
   importInbound,
   importOutbound,
   importAdjust,
@@ -29,13 +32,26 @@ import {
 import { fetchCategories } from '../../api/meta';
 import { parseStockImportFile } from '../../utils/parseStockImport';
 import { useAuth } from '../../auth/AuthContext';
+import {
+  normalizeFilterValues,
+  optionColumnFilterProps,
+} from '../../components/optionColumnFilter';
 
 const { Title, Paragraph, Text } = Typography;
+
+const EMPTY_BRAND = '__EMPTY__';
+const EMPTY_SUPPLIER = '__EMPTY_SUPPLIER__';
 
 const SOURCE_LABEL = {
   inbound: '入库',
   opening: '期初',
   adjust: '盘点',
+};
+
+const TXN_TYPE = {
+  inbound: { color: 'green', text: '入库' },
+  outbound: { color: 'red', text: '出库' },
+  adjust: { color: 'orange', text: '调整' },
 };
 
 export default function InventoryPage() {
@@ -55,6 +71,14 @@ export default function InventoryPage() {
   const [filters, setFilters] = useState({
     q: searchParams.get('q') || '',
     category: undefined,
+    spec: undefined,
+    package: undefined,
+    location: undefined,
+  });
+  const [columnOptions, setColumnOptions] = useState({
+    packages: [],
+    specs: [],
+    locations: [],
   });
   const [batchDrawer, setBatchDrawer] = useState({
     open: false,
@@ -62,10 +86,30 @@ export default function InventoryPage() {
     loading: false,
     list: [],
     includeClosed: false,
+    brandFilter: undefined,
+    supplierFilter: undefined,
+  });
+  const [txnDrawer, setTxnDrawer] = useState({
+    open: false,
+    material: null,
+    loading: false,
+    list: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
   });
 
   useEffect(() => {
     fetchCategories().then(setCategories).catch(() => {});
+    fetchInventoryFilterOptions()
+      .then((data) =>
+        setColumnOptions({
+          packages: data.packages || [],
+          specs: data.specs || [],
+          locations: data.locations || [],
+        })
+      )
+      .catch(() => {});
   }, []);
 
   async function loadData(next = {}) {
@@ -74,7 +118,15 @@ export default function InventoryPage() {
     const f = next.filters ?? filters;
     setLoading(true);
     try {
-      const data = await fetchInventory({ page: p, pageSize: ps, q: f.q, category: f.category });
+      const data = await fetchInventory({
+        page: p,
+        pageSize: ps,
+        q: f.q,
+        category: f.category,
+        spec: f.spec,
+        package: f.package,
+        location: f.location,
+      });
       setList(data.list);
       setTotal(data.total);
       setPage(data.page);
@@ -91,14 +143,16 @@ export default function InventoryPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function openBatches(row, includeClosed = false) {
-    setBatchDrawer({
+  async function openBatches(row, includeClosed = false, keepDrawerFilters = false) {
+    setBatchDrawer((prev) => ({
       open: true,
       material: row,
       loading: true,
       list: [],
       includeClosed,
-    });
+      brandFilter: keepDrawerFilters ? prev.brandFilter : undefined,
+      supplierFilter: keepDrawerFilters ? prev.supplierFilter : undefined,
+    }));
     try {
       const data = await fetchMaterialBatches(row.materialId, {
         includeClosed: includeClosed ? '1' : undefined,
@@ -112,6 +166,37 @@ export default function InventoryPage() {
     } catch (err) {
       message.error(err.message || '加载批次失败');
       setBatchDrawer((prev) => ({ ...prev, loading: false }));
+    }
+  }
+
+  async function openTxns(row, nextPage = 1, nextPageSize) {
+    const ps = nextPageSize ?? txnDrawer.pageSize;
+    setTxnDrawer((prev) => ({
+      ...prev,
+      open: true,
+      material: row,
+      loading: true,
+      list: nextPage === 1 ? [] : prev.list,
+      page: nextPage,
+      pageSize: ps,
+    }));
+    try {
+      const data = await fetchStockTransactions({
+        materialId: row.materialId,
+        page: nextPage,
+        pageSize: ps,
+      });
+      setTxnDrawer((prev) => ({
+        ...prev,
+        loading: false,
+        list: data.list || [],
+        total: data.total || 0,
+        page: data.page || nextPage,
+        pageSize: data.pageSize || ps,
+      }));
+    } catch (err) {
+      message.error(err.message || '加载流水失败');
+      setTxnDrawer((prev) => ({ ...prev, loading: false }));
     }
   }
 
@@ -183,9 +268,41 @@ export default function InventoryPage() {
       ellipsis: true,
       render: (v, r) => v || r.materialName || '-',
     },
-    { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true },
-    { title: '规格封装', dataIndex: 'package', width: 110, ellipsis: true },
-    { title: '分类', dataIndex: 'categoryLabel', width: 110 },
+    {
+      title: '型号',
+      dataIndex: 'spec',
+      width: 140,
+      ellipsis: true,
+      ...optionColumnFilterProps({ options: columnOptions.specs }),
+      filteredValue: filters.spec || null,
+    },
+    {
+      title: '规格封装',
+      dataIndex: 'package',
+      width: 120,
+      ellipsis: true,
+      ...optionColumnFilterProps({ options: columnOptions.packages }),
+      filteredValue: filters.package || null,
+    },
+    {
+      title: '分类',
+      dataIndex: 'category',
+      width: 110,
+      ...optionColumnFilterProps({
+        options: categories.map((c) => ({ text: c.label, value: c.code })),
+      }),
+      filteredValue: filters.category || null,
+      render: (_, r) => r.categoryLabel || '-',
+    },
+    {
+      title: '库位',
+      dataIndex: 'locationRemark',
+      width: 110,
+      ellipsis: true,
+      ...optionColumnFilterProps({ options: columnOptions.locations }),
+      filteredValue: filters.location || null,
+      render: (v) => v || '-',
+    },
     {
       title: '当前库存',
       dataIndex: 'quantity',
@@ -225,13 +342,7 @@ export default function InventoryPage() {
               </Button>
             </>
           ) : null}
-          <Button
-            type="link"
-            size="small"
-            onClick={() =>
-              navigate(`/stock-transactions?materialId=${row.materialId}&q=${row.materialCode}`)
-            }
-          >
+          <Button type="link" size="small" onClick={() => openTxns(row, 1)}>
             流水
           </Button>
         </Space>
@@ -239,31 +350,119 @@ export default function InventoryPage() {
     },
   ];
 
+  const batchBrandOptions = (() => {
+    const brands = new Set();
+    let hasEmpty = false;
+    for (const b of batchDrawer.list || []) {
+      const brand = b.inboundBrand ? String(b.inboundBrand).trim() : '';
+      if (brand) brands.add(brand);
+      else hasEmpty = true;
+    }
+    const opts = [...brands].sort((a, b) => a.localeCompare(b, 'zh')).map((v) => ({
+      value: v,
+      label: v,
+    }));
+    if (hasEmpty) opts.push({ value: EMPTY_BRAND, label: '（无品牌）' });
+    return opts;
+  })();
+
+  const batchSupplierOptions = (() => {
+    const suppliers = new Set();
+    let hasEmpty = false;
+    for (const b of batchDrawer.list || []) {
+      const supplier = b.inboundSupplier ? String(b.inboundSupplier).trim() : '';
+      if (supplier) suppliers.add(supplier);
+      else hasEmpty = true;
+    }
+    const opts = [...suppliers].sort((a, b) => a.localeCompare(b, 'zh')).map((v) => ({
+      value: v,
+      label: v,
+    }));
+    if (hasEmpty) opts.push({ value: EMPTY_SUPPLIER, label: '（无供应商）' });
+    return opts;
+  })();
+
+  const filteredBatches = (batchDrawer.list || []).filter((b) => {
+    const brandFilter = batchDrawer.brandFilter;
+    if (brandFilter != null && brandFilter !== '') {
+      const brand = b.inboundBrand ? String(b.inboundBrand).trim() : '';
+      if (brandFilter === EMPTY_BRAND) {
+        if (brand) return false;
+      } else if (brand !== brandFilter) {
+        return false;
+      }
+    }
+    const supplierFilter = batchDrawer.supplierFilter;
+    if (supplierFilter != null && supplierFilter !== '') {
+      const supplier = b.inboundSupplier ? String(b.inboundSupplier).trim() : '';
+      if (supplierFilter === EMPTY_SUPPLIER) {
+        if (supplier) return false;
+      } else if (supplier !== supplierFilter) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const filteredRemainQty = filteredBatches.reduce(
+    (sum, b) => sum + Number(b.remainingQty || 0),
+    0
+  );
+
+  const hasBatchDrawerFilter =
+    (batchDrawer.brandFilter != null && batchDrawer.brandFilter !== '') ||
+    (batchDrawer.supplierFilter != null && batchDrawer.supplierFilter !== '');
+
   const batchColumns = [
     { title: '批次号', dataIndex: 'lotNo', width: 140 },
     { title: '入库日期', dataIndex: 'inboundDate', width: 110 },
     { title: '入库数量', dataIndex: 'inboundQty', width: 90 },
     { title: '剩余数量', dataIndex: 'remainingQty', width: 90, render: (v) => <strong>{v}</strong> },
     {
-      title: '备注',
-      dataIndex: 'inboundRemark',
-      width: 160,
+      title: '库位',
+      dataIndex: 'locationRemark',
+      width: 100,
       ellipsis: true,
       render: (v) => v || '-',
+    },
+    {
+      title: '备注',
+      dataIndex: 'inboundRemark',
+      width: 200,
+      render: (v) =>
+        v ? (
+          <Text copyable style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+            {v}
+          </Text>
+        ) : (
+          '-'
+        ),
     },
     {
       title: '供应商',
       dataIndex: 'inboundSupplier',
-      width: 120,
-      ellipsis: true,
-      render: (v) => v || '-',
+      width: 140,
+      render: (v) =>
+        v ? (
+          <Text copyable style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+            {v}
+          </Text>
+        ) : (
+          '-'
+        ),
     },
     {
       title: '品牌',
       dataIndex: 'inboundBrand',
-      width: 100,
-      ellipsis: true,
-      render: (v) => v || '-',
+      width: 110,
+      render: (v) =>
+        v ? (
+          <Text copyable style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+            {v}
+          </Text>
+        ) : (
+          '-'
+        ),
     },
     {
       title: '来源',
@@ -277,6 +476,34 @@ export default function InventoryPage() {
       width: 70,
       render: (v) => (v === 'closed' ? '已清空' : '在库'),
     },
+  ];
+
+  const txnColumns = [
+    { title: '时间', dataIndex: 'createdAt', width: 150 },
+    {
+      title: '类型',
+      dataIndex: 'txnType',
+      width: 72,
+      render: (v) => {
+        const m = TXN_TYPE[v] || { text: v };
+        return <Tag color={m.color}>{m.text}</Tag>;
+      },
+    },
+    {
+      title: '数量',
+      dataIndex: 'quantity',
+      width: 88,
+      render: (v, row) => (
+        <span style={{ color: row.direction === 1 ? '#389e0d' : '#cf1322' }}>
+          {row.direction === 1 ? '+' : '-'}
+          {v}
+        </span>
+      ),
+    },
+    { title: '变动前', dataIndex: 'beforeQty', width: 80 },
+    { title: '变动后', dataIndex: 'afterQty', width: 80 },
+    { title: '单号', dataIndex: 'refNo', width: 120, ellipsis: true, render: (v) => v || '-' },
+    { title: '操作人', dataIndex: 'operatorName', width: 88, render: (v) => v || '-' },
   ];
 
   return (
@@ -295,7 +522,7 @@ export default function InventoryPage() {
             库存总览
           </Title>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            只显示当前数量大于 0 的物料。出库按 FIFO（先进先出）自动扣批次；可点「批次」查看明细。
+            只显示当前数量大于 0 的物料。表头可勾选筛分类 / 型号 / 规格 / 库位；点「批次 / 流水」侧栏查看。
           </Paragraph>
         </div>
         <Button icon={<UnorderedListOutlined />} onClick={() => navigate('/stock-transactions')}>
@@ -311,18 +538,6 @@ export default function InventoryPage() {
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
           onPressEnter={() => loadData({ page: 1, filters })}
-        />
-        <Select
-          allowClear
-          placeholder="分类"
-          style={{ width: 160 }}
-          options={categories.map((c) => ({ value: c.code, label: c.label }))}
-          value={filters.category}
-          onChange={(v) => {
-            const next = { ...filters, category: v };
-            setFilters(next);
-            loadData({ page: 1, filters: next });
-          }}
         />
         <Button type="primary" icon={<SearchOutlined />} onClick={() => loadData({ page: 1, filters })}>
           查询
@@ -367,12 +582,30 @@ export default function InventoryPage() {
         loading={loading}
         columns={columns}
         dataSource={list}
-        scroll={{ x: 900 }}
+        scroll={{ x: 1020 }}
         tableLayout="fixed"
         locale={{
-          emptyText: filters.category
-            ? '该分类暂无库存'
-            : '暂无库存，请先「导入盘点」做期初，或「导入入库」',
+          emptyText:
+            filters.category || filters.spec || filters.package || filters.location || filters.q
+              ? '无匹配库存'
+              : '暂无库存，请先「导入盘点」做期初，或「导入入库」',
+        }}
+        onChange={(pagination, tableFilters, _sorter, extra) => {
+          if (extra?.action === 'filter') {
+            const next = {
+              ...filters,
+              category: normalizeFilterValues(tableFilters.category),
+              spec: normalizeFilterValues(tableFilters.spec),
+              package: normalizeFilterValues(tableFilters.package),
+              location: normalizeFilterValues(tableFilters.locationRemark),
+            };
+            setFilters(next);
+            loadData({ page: 1, filters: next });
+            return;
+          }
+          if (extra?.action === 'paginate') {
+            loadData({ page: pagination.current, pageSize: pagination.pageSize });
+          }
         }}
         pagination={{
           current: page,
@@ -380,7 +613,6 @@ export default function InventoryPage() {
           total,
           showSizeChanger: true,
           showTotal: (t) => `共 ${t} 条`,
-          onChange: (p, ps) => loadData({ page: p, pageSize: ps }),
         }}
       />
 
@@ -390,7 +622,7 @@ export default function InventoryPage() {
             ? `批次明细：${batchDrawer.material.materialCode} ${batchDrawer.material.materialName}`
             : '批次明细'
         }
-        width={900}
+        width={960}
         open={batchDrawer.open}
         onClose={() => setBatchDrawer((prev) => ({ ...prev, open: false }))}
         extra={
@@ -399,20 +631,107 @@ export default function InventoryPage() {
             <Switch
               checked={batchDrawer.includeClosed}
               onChange={(checked) => {
-                if (batchDrawer.material) openBatches(batchDrawer.material, checked);
+                if (batchDrawer.material) openBatches(batchDrawer.material, checked, true);
               }}
             />
           </Space>
         }
       >
+        <Space wrap style={{ marginBottom: 12 }} align="center">
+          <Text type="secondary">品牌</Text>
+          <Select
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder="全部品牌"
+            style={{ width: 180 }}
+            value={batchDrawer.brandFilter}
+            options={batchBrandOptions}
+            onChange={(v) => setBatchDrawer((prev) => ({ ...prev, brandFilter: v }))}
+            disabled={!batchBrandOptions.length}
+          />
+          <Text type="secondary">供应商</Text>
+          <Select
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder="全部供应商"
+            style={{ width: 200 }}
+            value={batchDrawer.supplierFilter}
+            options={batchSupplierOptions}
+            onChange={(v) => setBatchDrawer((prev) => ({ ...prev, supplierFilter: v }))}
+            disabled={!batchSupplierOptions.length}
+          />
+          <Text>
+            {hasBatchDrawerFilter ? '筛选剩余：' : '当前列表剩余合计：'}
+            <strong>{filteredRemainQty}</strong>
+          </Text>
+        </Space>
         <Table
           rowKey="id"
           size="small"
+          sticky={false}
           loading={batchDrawer.loading}
           columns={batchColumns}
-          dataSource={batchDrawer.list}
+          dataSource={filteredBatches}
           pagination={false}
-          locale={{ emptyText: '暂无批次' }}
+          locale={{ emptyText: hasBatchDrawerFilter ? '无匹配批次' : '暂无批次' }}
+        />
+      </Drawer>
+
+      <Drawer
+        title={
+          txnDrawer.material
+            ? `库存流水：${txnDrawer.material.materialCode} ${txnDrawer.material.spec || txnDrawer.material.materialName || ''}`
+            : '库存流水'
+        }
+        width={860}
+        open={txnDrawer.open}
+        onClose={() => setTxnDrawer((prev) => ({ ...prev, open: false }))}
+      >
+        <Table
+          rowKey="id"
+          size="small"
+          sticky={false}
+          loading={txnDrawer.loading}
+          columns={txnColumns}
+          dataSource={txnDrawer.list}
+          locale={{ emptyText: '暂无流水' }}
+          expandable={{
+            expandedRowRender: (record) => {
+              const lines = record.batchLines || [];
+              if (!lines.length) {
+                return <Text type="secondary">无批次明细</Text>;
+              }
+              return (
+                <Table
+                  rowKey="id"
+                  size="small"
+                  sticky={false}
+                  pagination={false}
+                  dataSource={lines}
+                  columns={[
+                    { title: '批次号', dataIndex: 'lotNo', width: 140 },
+                    { title: '入库日期', dataIndex: 'inboundDate', width: 110 },
+                    { title: '变动数量', dataIndex: 'quantity', width: 90 },
+                    { title: '批次前', dataIndex: 'beforeQty', width: 80 },
+                    { title: '批次后', dataIndex: 'afterQty', width: 80 },
+                  ]}
+                />
+              );
+            },
+            rowExpandable: (record) => (record.batchLines || []).length > 0,
+          }}
+          pagination={{
+            current: txnDrawer.page,
+            pageSize: txnDrawer.pageSize,
+            total: txnDrawer.total,
+            showSizeChanger: true,
+            showTotal: (t) => `共 ${t} 条`,
+            onChange: (p, ps) => {
+              if (txnDrawer.material) openTxns(txnDrawer.material, p, ps);
+            },
+          }}
         />
       </Drawer>
     </div>

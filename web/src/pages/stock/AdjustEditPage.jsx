@@ -7,13 +7,14 @@ import {
   Popconfirm,
   Select,
   Space,
-  Table,
   Typography,
   message,
 } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import MaterialSelect from '../../components/MaterialSelect';
+import LocationRemarkInput from '../../components/LocationRemarkInput';
+import Table from '../../components/StickyTable';
 import {
   confirmAdjust,
   createAdjust,
@@ -41,6 +42,8 @@ export default function AdjustEditPage() {
       package: '',
       bookQuantity: 0,
       actualQuantity: 0,
+      locationRemark: '',
+      remark: '',
     },
   ]);
   const [loading, setLoading] = useState(false);
@@ -72,7 +75,8 @@ export default function AdjustEditPage() {
             package: it.package || '',
             bookQuantity: it.bookQuantity,
             actualQuantity: it.actualQuantity,
-            remark: it.remark,
+            locationRemark: it.locationRemark || '',
+            remark: it.remark || '',
           }))
         );
       })
@@ -116,6 +120,7 @@ export default function AdjustEditPage() {
         materialId: it.materialId,
         bookQuantity: it.bookQuantity,
         actualQuantity: it.actualQuantity,
+        locationRemark: it.locationRemark || values.warehouseRemark,
         remark: it.remark,
       })),
     };
@@ -215,6 +220,24 @@ export default function AdjustEditPage() {
       },
     },
     {
+      title: '库位备注',
+      dataIndex: 'locationRemark',
+      width: 150,
+      render: (v, row, index) =>
+        readonly ? (
+          v || '-'
+        ) : (
+          <LocationRemarkInput
+            value={v}
+            onChange={(val) => {
+              const next = [...items];
+              next[index] = { ...next[index], locationRemark: val };
+              setItems(next);
+            }}
+          />
+        ),
+    },
+    {
       title: '备注',
       dataIndex: 'remark',
       width: 160,
@@ -290,8 +313,8 @@ export default function AdjustEditPage() {
         <Form.Item name="reason" label="原因">
           <Input style={{ width: 180 }} />
         </Form.Item>
-        <Form.Item name="warehouseRemark" label="备注">
-          <Input style={{ width: 200 }} />
+        <Form.Item name="warehouseRemark" label="库位备注">
+          <LocationRemarkInput style={{ width: 200 }} />
         </Form.Item>
       </Form>
 
@@ -301,7 +324,7 @@ export default function AdjustEditPage() {
         pagination={false}
         columns={columns}
         dataSource={items}
-        scroll={{ x: 1300 }}
+        scroll={{ x: 1480 }}
         footer={
           readonly
             ? undefined
@@ -321,6 +344,8 @@ export default function AdjustEditPage() {
                         package: '',
                         bookQuantity: 0,
                         actualQuantity: 0,
+                        locationRemark: '',
+                        remark: '',
                       },
                     ])
                   }
