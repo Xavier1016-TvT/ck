@@ -23,11 +23,12 @@ import {
 import { fetchCategories } from '../../api/meta';
 import { useAuth } from '../../auth/AuthContext';
 import { compressImageForUpload } from '../../utils/compressImage';
+import { FuncTypeField } from '../../components/FuncTypeField';
 
 const { Text } = Typography;
 
 /**
- * 物料档案：改名称/分类/型号/规格/属性，以及图片、用途、替代料；也可删除。
+ * 物料档案：改分类/型号/规格/属性/功能，以及图片、用途、替代料；也可删除。
  */
 export default function MaterialArchiveModal({ open, materialId, onClose, onSaved, onDeleted }) {
   const navigate = useNavigate();
@@ -46,7 +47,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   const watchSubcategory = Form.useWatch('subcategory', form);
   const watchSpec = Form.useWatch('spec', form);
   const watchPackage = Form.useWatch('package', form);
-  const watchName = Form.useWatch('materialName', form);
   const categoryOptions = useMemo(
     () => categories.map((c) => ({ value: c.code, label: c.label })),
     [categories]
@@ -63,12 +63,12 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       const data = await fetchMaterial(materialId);
       setMaterial(data);
       form.setFieldsValue({
-        materialName: data.materialName || data.subcategory || '',
         category: data.category,
         subcategory: data.subcategory,
         spec: data.spec,
         package: data.package,
         brand: data.brand,
+        funcType: data.funcType,
         remark: data.remark,
         packQty: data.knowledge?.packQty || '',
         alternateParts: data.knowledge?.alternateParts || '',
@@ -105,12 +105,13 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     setSaving(true);
     try {
       const updated = await updateMaterial(materialId, {
-        materialName: values.materialName || values.subcategory,
+        materialName: values.subcategory,
         category: values.category,
         subcategory: values.subcategory,
         spec: values.spec,
         package: values.package || null,
         brand: values.brand || null,
+        funcType: values.funcType || null,
         remark: values.remark || null,
       });
       const withKn = await updateMaterialKnowledge(materialId, {
@@ -229,8 +230,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     categories.find((c) => c.code === (watchCategory || material?.category))?.label || '';
   const identitySpec = watchSpec || material?.spec || '-';
   const identityPkg = watchPackage || material?.package || '-';
-  const identityName =
-    watchName || watchSubcategory || material?.materialName || material?.subcategory || '-';
+  const identitySub = watchSubcategory || material?.subcategory || '-';
   const itemGap = { marginBottom: 8 };
 
   return (
@@ -254,16 +254,15 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
-              title={`${identityName}  ${identitySpec}  ${identityPkg}`}
+              title={`${categoryLabel}/${identitySub}  ${identitySpec}  ${identityPkg}`}
             >
-              {identityName}
+              {categoryLabel
+                ? `${categoryLabel}/${identitySub}`
+                : identitySub}
               {' ｜ '}
               {identitySpec}
               {' ｜ '}
               {identityPkg}
-              {categoryLabel
-                ? ` ｜ ${categoryLabel}/${watchSubcategory || material.subcategory || ''}`
-                : ''}
             </div>
           </div>
         ) : (
@@ -327,7 +326,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
                 options={categoryOptions}
                 onChange={(v) => {
                   form.setFieldValue('subcategory', undefined);
-                  if (v === 'mod') form.setFieldValue('subcategory', 'MOD');
                   if (v === 'pcb') form.setFieldValue('subcategory', '裸板');
                   if (v === 'pcba') form.setFieldValue('subcategory', '已贴片');
                 }}
@@ -340,9 +338,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
               style={itemGap}
             >
               <Select options={subcategoryOptions} />
-            </Form.Item>
-            <Form.Item name="materialName" label="物料名称" style={itemGap}>
-              <Input placeholder="可改；不填则跟子分类" />
             </Form.Item>
             <Form.Item
               name="spec"
@@ -358,6 +353,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
             <Form.Item name="brand" label="属性" style={itemGap}>
               <Input placeholder="可选" />
             </Form.Item>
+            <FuncTypeField subcategory={watchSubcategory} style={itemGap} extra="不显示在列表，搜 LDO / LED 能找到" />
             <Form.Item name="remark" label="备注" style={{ ...itemGap, gridColumn: '1 / 3' }}>
               <Input placeholder="可选" />
             </Form.Item>

@@ -29,6 +29,7 @@ import {
 } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
 import MaterialSelect from '../../components/MaterialSelect';
+import { PRODUCT_KIND_OPTIONS } from '../../constants/productKinds';
 
 const { Title, Text } = Typography;
 
@@ -46,6 +47,7 @@ export default function ProductListPage() {
   const [editing, setEditing] = useState(null);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [form] = Form.useForm();
+  const kindWatch = Form.useWatch('kind', form);
 
   async function load() {
     setLoading(true);
@@ -67,7 +69,7 @@ export default function ProductListPage() {
   function openCreate() {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ unit: 'PCS', category: 'PCBA' });
+    form.setFieldsValue({ unit: 'PCS', category: 'PCBA', kind: 'assembly' });
     setOpen(true);
   }
 
@@ -96,6 +98,7 @@ export default function ProductListPage() {
 
   async function onSubmit() {
     const values = await form.validateFields();
+    if (values.kind === 'project') values.materialId = null;
     try {
       if (editing) {
         await updateProduct(editing.id, values);
@@ -120,8 +123,7 @@ export default function ProductListPage() {
         产品档案
       </Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        产品（贴好的成品）关联同名或相近的 PCB 空板。锁单时按 BOM 零件 + 这块空板匹配库存。
-        成品 PCBA 库存编码与产品编码相同，用于贴回入库。成品照片直接显示关联 PCBA 档案里的图。
+        组成是实际生产的板（有 BOM、PCB、成品库存）。项目是最终产品，只引用组成，不复制 BOM。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
@@ -183,6 +185,12 @@ export default function ProductListPage() {
               ),
           },
           { title: '产品编码', dataIndex: 'productCode', width: 140 },
+          {
+            title: '类型',
+            dataIndex: 'kind',
+            width: 80,
+            render: (v) => (v === 'project' ? '项目' : '组成'),
+          },
           { title: '名称', dataIndex: 'productName' },
           { title: '分类', dataIndex: 'category', width: 100 },
           { title: '关联 PCB', dataIndex: 'materialCode', width: 140, render: (v, row) => v || row.materialSpec || '-' },
@@ -231,6 +239,14 @@ export default function ProductListPage() {
         destroyOnHidden
       >
         <Form form={form} layout="vertical">
+          <Form.Item
+            name="kind"
+            label="类型"
+            rules={[{ required: true, message: '请选择类型' }]}
+            extra="一块要贴片的板选「组成」。整机/多项产品才选「项目」。"
+          >
+            <Select options={PRODUCT_KIND_OPTIONS} />
+          </Form.Item>
           <Form.Item name="category" label="分类" rules={[{ required: true, message: '请选择分类' }]}>
             <Select
               options={[{ value: 'PCBA', label: 'PCBA' }]}
@@ -262,7 +278,7 @@ export default function ProductListPage() {
             <Input
               onBlur={async (e) => {
                 const name = String(e.target.value || '').trim();
-                if (!name || form.getFieldValue('materialId')) return;
+                if (!name || form.getFieldValue('materialId') || form.getFieldValue('kind') === 'project') return;
                 try {
                   const data = await suggestPcbMaterial({ productName: name });
                   if (data.material) {
@@ -277,24 +293,30 @@ export default function ProductListPage() {
               }}
             />
           </Form.Item>
-          <Form.Item
-            name="materialId"
-            label="关联 PCB（空板）"
-            extra="BOM 一般不含空板。锁单时会把这块 PCB 和 BOM 零件一起匹配库存。"
-          >
-            <MaterialSelect
-              category="pcb"
-              placeholder="搜索 PCB 编码 / 型号 / 规格"
-              compact={false}
-            />
-          </Form.Item>
+          {kindWatch !== 'project' ? (
+            <Form.Item
+              name="materialId"
+              label="关联 PCB（空板）"
+              extra="BOM 一般不含空板。组成下单时会把这块 PCB 和 BOM 零件一起匹配库存。"
+            >
+              <MaterialSelect
+                category="pcb"
+                placeholder="搜索 PCB 编码 / 型号 / 规格"
+                compact={false}
+              />
+            </Form.Item>
+          ) : (
+            <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+              项目本身没有 BOM / PCB。请到详情页维护它包含哪些组成。
+            </Text>
+          )}
           <Form.Item name="unit" label="单位">
             <Input />
           </Form.Item>
           <Form.Item name="remark" label="备注">
             <Input.TextArea rows={2} />
           </Form.Item>
-          {!editing ? (
+          {!editing && kindWatch !== 'project' ? (
             <Text type="secondary">
               保存后仍会生成同编码「成品 PCBA」库存物料，仅用于贴回入库；关联物料请选 PCB 空板。
             </Text>

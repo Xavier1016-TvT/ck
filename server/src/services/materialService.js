@@ -26,6 +26,7 @@ function mapMaterial(row) {
     categoryLabel: getCategoryLabel(row.category),
     subcategory: row.subcategory,
     brand: row.manufacturer ?? null,
+    funcType: row.func_type ?? null,
     remark: row.remark,
     unit: row.unit,
     minStock: row.min_stock,
@@ -185,6 +186,10 @@ function normalizePayload(body, { partial = false } = {}) {
   if (!partial || body.brand !== undefined || body.manufacturer !== undefined) {
     const brand = body.brand !== undefined ? body.brand : body.manufacturer;
     data.manufacturer = brand != null && brand !== '' ? String(brand).trim() : null;
+  }
+  if (!partial || body.funcType !== undefined || body.func_type !== undefined) {
+    const raw = body.funcType !== undefined ? body.funcType : body.func_type;
+    data.func_type = raw != null && String(raw).trim() !== '' ? String(raw).trim() : null;
   }
   if (!partial || body.remark !== undefined) {
     data.remark = body.remark != null ? String(body.remark).trim() : null;
@@ -572,10 +577,10 @@ export function listMaterials(query = {}) {
   const keyword = String(query.q || query.keyword || '').trim();
   if (keyword) {
     where.push(
-      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ? OR IFNULL(m.manufacturer,'') LIKE ? OR IFNULL(m.subcategory,'') LIKE ?)`
+      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ? OR IFNULL(m.manufacturer,'') LIKE ? OR IFNULL(m.subcategory,'') LIKE ? OR IFNULL(m.func_type,'') LIKE ? OR IFNULL(m.remark,'') LIKE ?)`
     );
     const like = `%${keyword}%`;
-    params.push(like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like);
   }
   const categoryVals = parseFilterList(query.category).map((c) => resolveCategoryCode(c));
   if (categoryVals.length) {
@@ -602,6 +607,11 @@ export function listMaterials(query = {}) {
   if (brandVals.length) {
     where.push(`IFNULL(TRIM(m.manufacturer), '') IN (${brandVals.map(() => '?').join(',')})`);
     params.push(...brandVals);
+  }
+  const funcVals = parseFilterList(query.funcType || query.func_type);
+  if (funcVals.length) {
+    where.push(`IFNULL(TRIM(m.func_type), '') IN (${funcVals.map(() => '?').join(',')})`);
+    params.push(...funcVals);
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -712,8 +722,16 @@ export function listMaterialFilterOptions(query = {}) {
     )
     .all(...params)
     .map((r) => r.v);
+  const funcTypes = db
+    .prepare(
+      `SELECT DISTINCT TRIM(func_type) AS v FROM materials
+       ${whereSql ? `${whereSql} AND` : 'WHERE'} IFNULL(TRIM(func_type), '') != ''
+       ORDER BY v COLLATE NOCASE LIMIT 400`
+    )
+    .all(...params)
+    .map((r) => r.v);
 
-  return { packages, specs, subcategories, brands };
+  return { packages, specs, subcategories, brands, funcTypes };
 }
 
 export function getMaterialById(id) {
@@ -815,8 +833,8 @@ export function createMaterial(body) {
       .prepare(
         `INSERT INTO materials (
           material_code, material_name, spec, package, category, subcategory,
-          unit, manufacturer, mpn, min_stock, remark, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+          unit, manufacturer, func_type, mpn, min_stock, remark, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
       )
       .run(
         data.material_code,
@@ -827,6 +845,7 @@ export function createMaterial(body) {
         data.subcategory ?? null,
         data.unit || 'PCS',
         data.manufacturer ?? null,
+        data.func_type ?? null,
         data.mpn ?? null,
         data.min_stock ?? 0,
         data.remark ?? null
@@ -863,6 +882,7 @@ export function updateMaterial(id, body) {
     subcategory: data.subcategory !== undefined ? data.subcategory : current.subcategory,
     unit: current.unit || 'PCS',
     manufacturer: data.manufacturer !== undefined ? data.manufacturer : current.manufacturer,
+    func_type: data.func_type !== undefined ? data.func_type : current.func_type,
     mpn: current.mpn,
     min_stock: current.min_stock ?? 0,
     remark: data.remark !== undefined ? data.remark : current.remark,
@@ -901,7 +921,7 @@ export function updateMaterial(id, body) {
     .prepare(
       `UPDATE materials SET
         material_code = ?, material_name = ?, spec = ?, package = ?, category = ?, subcategory = ?,
-        unit = ?, manufacturer = ?, mpn = ?, min_stock = ?, remark = ?,
+        unit = ?, manufacturer = ?, func_type = ?, mpn = ?, min_stock = ?, remark = ?,
         updated_at = datetime('now', 'localtime')
        WHERE id = ?`
     )
@@ -914,6 +934,7 @@ export function updateMaterial(id, body) {
       merged.subcategory,
       merged.unit,
       merged.manufacturer,
+      merged.func_type,
       merged.mpn,
       merged.min_stock,
       merged.remark,
@@ -1083,8 +1104,8 @@ export function importMaterials(items) {
   const insertMaterial = db.prepare(
     `INSERT INTO materials (
       material_code, material_name, spec, package, category, subcategory,
-      unit, manufacturer, mpn, min_stock, remark, status
-    ) VALUES (?, ?, ?, ?, ?, ?, 'PCS', ?, NULL, 0, ?, 1)`
+      unit, manufacturer, func_type, mpn, min_stock, remark, status
+    ) VALUES (?, ?, ?, ?, ?, ?, 'PCS', ?, ?, NULL, 0, ?, 1)`
   );
   const insertInventory = db.prepare(
     `INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`
@@ -1196,6 +1217,7 @@ export function importMaterials(items) {
           data.category,
           data.subcategory ?? null,
           data.manufacturer ?? null,
+          data.func_type ?? null,
           data.remark ?? null
         );
         insertInventory.run(Number(inserted.lastInsertRowid));

@@ -1,11 +1,12 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
-import { saveBase64File } from './uploadService.js';
+import { PRODUCT_KIND } from '../constants/products.js';
 import {
   finalizeMatchedItems,
   previewBomMatch,
   saveAliasesForItems,
 } from './bomMatchService.js';
+import { saveBase64File } from './uploadService.js';
 
 export { previewBomMatch };
 
@@ -102,6 +103,9 @@ export function listBoms(query = {}) {
     where.push('b.product_id = ?');
     params.push(Number(query.productId));
   }
+  if (query.unbound === '1' || query.unbound === 'true') {
+    where.push('b.product_id IS NULL');
+  }
   if (query.status) {
     where.push('b.status = ?');
     params.push(query.status);
@@ -190,14 +194,22 @@ function insertBomRecord(db, data) {
   return bomId;
 }
 
+function assertAssemblyProduct(productId) {
+  if (!productId) return;
+  const p = getDb().prepare('SELECT id, kind, product_name FROM products WHERE id = ?').get(Number(productId));
+  if (!p) throw new AppError('关联组成不存在', 400);
+  if ((p.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project) {
+    throw new AppError('BOM 只能挂在组成上，不能挂项目', 400);
+  }
+}
+
 export function createBom(body, userId) {
   const bomName = String(body.bomName || '').trim();
   if (!bomName) throw new AppError('BOM 名称不能为空', 400);
   const version = String(body.version || 'V1').trim() || 'V1';
   let productId = body.productId != null && body.productId !== '' ? Number(body.productId) : null;
   if (productId) {
-    const p = getDb().prepare('SELECT id FROM products WHERE id = ?').get(productId);
-    if (!p) throw new AppError('关联产品不存在', 400);
+    assertAssemblyProduct(productId);
   }
   const confirmedMatch = !!body.confirmedMatch;
   const items = confirmedMatch
@@ -251,10 +263,7 @@ export function reimportBom(id, body, userId) {
         ? null
         : Number(body.productId)
       : current.product_id;
-  if (productId) {
-    const p = getDb().prepare('SELECT id FROM products WHERE id = ?').get(productId);
-    if (!p) throw new AppError('关联产品不存在', 400);
-  }
+  if (productId) assertAssemblyProduct(productId);
 
   const confirmedMatch = !!body.confirmedMatch;
   const items = confirmedMatch
@@ -311,10 +320,7 @@ export function updateBomMeta(id, body) {
         ? null
         : Number(body.productId)
       : current.product_id;
-  if (productId) {
-    const p = getDb().prepare('SELECT id FROM products WHERE id = ?').get(productId);
-    if (!p) throw new AppError('关联产品不存在', 400);
-  }
+  if (productId) assertAssemblyProduct(productId);
   getDb()
     .prepare(
       `UPDATE boms SET
@@ -339,6 +345,8 @@ export function deleteBom(id) {
   if (!row) throw new AppError('BOM 不存在', 404);
   const used = db.prepare('SELECT id FROM work_orders WHERE bom_id = ? LIMIT 1').get(Number(id));
   if (used) throw new AppError('BOM 已关联生产单，不能删除', 400);
+  const usedItem = db.prepare('SELECT id FROM work_order_items WHERE bom_id = ? LIMIT 1').get(Number(id));
+  if (usedItem) throw new AppError('BOM 已用于生产组成，不能删除', 400);
   db.prepare('DELETE FROM boms WHERE id = ?').run(Number(id));
   return { id: Number(id) };
 }

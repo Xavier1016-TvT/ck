@@ -66,6 +66,28 @@ export function listInventoryFilterOptions() {
     )
     .all()
     .map((r) => r.v);
+  const subcategories = db
+    .prepare(
+      `SELECT DISTINCT TRIM(m.subcategory) AS v
+       FROM inventory i
+       JOIN materials m ON m.id = i.material_id
+       WHERE m.status = 1 AND IFNULL(i.quantity, 0) > 0 AND IFNULL(TRIM(m.subcategory), '') != ''
+       ORDER BY v COLLATE NOCASE
+       LIMIT 400`
+    )
+    .all()
+    .map((r) => r.v);
+  const funcTypes = db
+    .prepare(
+      `SELECT DISTINCT TRIM(m.func_type) AS v
+       FROM inventory i
+       JOIN materials m ON m.id = i.material_id
+       WHERE m.status = 1 AND IFNULL(i.quantity, 0) > 0 AND IFNULL(TRIM(m.func_type), '') != ''
+       ORDER BY v COLLATE NOCASE
+       LIMIT 400`
+    )
+    .all()
+    .map((r) => r.v);
   const fromStock = db
     .prepare(
       `SELECT DISTINCT TRIM(ii.location_remark) AS v
@@ -92,7 +114,7 @@ export function listInventoryFilterOptions() {
     .all()
     .map((r) => r.v);
   const locations = [...new Set([...ZONE_PRESETS, ...fromStock, ...fromAdjust])];
-  return { packages, specs, locations };
+  return { packages, specs, locations, subcategories, funcTypes };
 }
 
 export function listInventory(query = {}) {
@@ -107,10 +129,12 @@ export function listInventory(query = {}) {
   const keyword = String(query.q || '').trim();
   if (keyword) {
     where.push(
-      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ?)`
+      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ?
+        OR IFNULL(m.subcategory,'') LIKE ? OR IFNULL(m.manufacturer,'') LIKE ?
+        OR IFNULL(m.func_type,'') LIKE ? OR IFNULL(m.remark,'') LIKE ?)`
     );
     const like = `%${keyword}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like, like, like, like);
   }
   if (query.category) {
     const cats = parseFilterList(query.category).map((c) => resolveCategoryCode(c));
@@ -124,6 +148,8 @@ export function listInventory(query = {}) {
   }
   pushInFilter(where, params, `IFNULL(TRIM(m.package), '')`, parseFilterList(query.package));
   pushInFilter(where, params, `IFNULL(TRIM(m.spec), '')`, parseFilterList(query.spec));
+  pushInFilter(where, params, `IFNULL(TRIM(m.subcategory), '')`, parseFilterList(query.subcategory));
+  pushInFilter(where, params, `IFNULL(TRIM(m.func_type), '')`, parseFilterList(query.funcType || query.func_type));
 
   const locations = parseFilterList(query.location || query.locationRemark);
   if (locations.length) {
@@ -148,7 +174,7 @@ export function listInventory(query = {}) {
   const rows = db
     .prepare(
       `SELECT m.id AS material_id, m.material_code, m.material_name, m.spec, m.package,
-              m.category, m.subcategory, m.unit, m.min_stock,
+              m.category, m.subcategory, m.func_type, m.unit, m.min_stock,
               i.quantity AS quantity, i.updated_at AS stock_updated_at,
               (SELECT COUNT(*) FROM inventory_batches b
                 WHERE b.material_id = m.id AND b.remaining_qty > 0) AS open_batch_count,
@@ -171,6 +197,7 @@ export function listInventory(query = {}) {
       category: r.category,
       categoryLabel: getCategoryLabel(r.category),
       subcategory: r.subcategory,
+      funcType: r.func_type || null,
       unit: r.unit,
       minStock: r.min_stock,
       quantity: r.quantity,

@@ -17,6 +17,8 @@ export function errorHandler(err, _req, res, _next) {
 
   if (statusCode >= 500) {
     console.error('[error]', err);
+  } else {
+    console.warn(`[api] ${statusCode} ${message}`);
   }
 
   res.status(statusCode).json({

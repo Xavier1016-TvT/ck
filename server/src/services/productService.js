@@ -2,6 +2,8 @@ import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import {
   PRODUCT_CATEGORY_PCBA,
+  PRODUCT_KIND,
+  normalizeProductKind,
   resolveProductCodePrefix,
 } from '../constants/products.js';
 import { saveBase64File } from './uploadService.js';
@@ -24,6 +26,8 @@ function mapProduct(row, knowledge = null) {
     stockMaterialId: row.stock_material_id || null,
     stockMaterialCode: row.stock_material_code || null,
     stockImagePath: row.stock_image_path || null,
+    kind: row.kind || PRODUCT_KIND.assembly,
+    kindLabel: (row.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project ? '项目' : '组成',
     remark: row.remark,
     status: row.status,
     createdAt: row.created_at,
@@ -67,6 +71,10 @@ export function listProducts(query = {}) {
     const like = `%${q}%`;
     params.push(like, like, like, like);
   }
+  if (query.kind) {
+    where.push('p.kind = ?');
+    params.push(normalizeProductKind(query.kind));
+  }
   if (query.status !== undefined && query.status !== '') {
     where.push('p.status = ?');
     params.push(Number(query.status));
@@ -100,6 +108,32 @@ export function listProducts(query = {}) {
   };
 }
 
+function loadComponents(projectId) {
+  return getDb()
+    .prepare(
+      `SELECT c.*, a.product_code AS assembly_code, a.product_name AS assembly_name,
+              a.material_id AS pcb_material_id, a.stock_material_id,
+              (SELECT b.id FROM boms b
+                WHERE b.product_id = a.id AND b.status='active'
+                ORDER BY b.id DESC LIMIT 1) AS latest_bom_id
+       FROM product_components c
+       JOIN products a ON a.id = c.assembly_id
+       WHERE c.project_id = ?
+       ORDER BY c.sort_no ASC, c.id ASC`
+    )
+    .all(Number(projectId))
+    .map((r) => ({
+      id: r.id,
+      assemblyId: r.assembly_id,
+      assemblyCode: r.assembly_code,
+      assemblyName: r.assembly_name,
+      qtyPer: Number(r.qty_per) || 1,
+      sortNo: r.sort_no,
+      remark: r.remark || null,
+      latestBomId: r.latest_bom_id || null,
+    }));
+}
+
 export function getProduct(id) {
   const row = getDb()
     .prepare(
@@ -116,7 +150,11 @@ export function getProduct(id) {
     )
     .get(Number(id));
   if (!row) throw new AppError('产品不存在', 404);
-  return mapProduct(row, loadKnowledge(id));
+  const mapped = mapProduct(row, loadKnowledge(id));
+  if (mapped.kind === PRODUCT_KIND.project) {
+    mapped.components = loadComponents(id);
+  }
+  return mapped;
 }
 
 function validateBody(body, requireAll = true) {
@@ -144,16 +182,18 @@ function validateBody(body, requireAll = true) {
     body.category !== undefined && body.category !== null && String(body.category).trim() !== ''
       ? String(body.category).trim()
       : PRODUCT_CATEGORY_PCBA;
+  const kind = normalizeProductKind(body.kind, PRODUCT_KIND.assembly);
   return {
     productCode,
     productName,
     category: categoryRaw,
+    kind,
     model: body.model ? String(body.model).trim() : null,
     spec: body.spec ? String(body.spec).trim() : null,
     package: body.package ? String(body.package).trim() : null,
     unit: body.unit ? String(body.unit).trim() : 'PCS',
     brand: body.brand ? String(body.brand).trim() : null,
-    materialId,
+    materialId: kind === PRODUCT_KIND.project ? null : materialId,
     remark: body.remark ? String(body.remark).trim() : null,
   };
 }
@@ -358,6 +398,7 @@ export function relinkProductBoardMaterials() {
   const products = db.prepare('SELECT * FROM products').all();
   let linked = 0;
   for (const p of products) {
+    if ((p.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project) continue;
     let pcbId = p.material_id || null;
     let stockId = p.stock_material_id || null;
     if (pcbId) {
@@ -410,14 +451,15 @@ export function createProduct(body) {
 
   db.exec('BEGIN');
   try {
-    const pcbId = resolvePcbMaterialId(data);
-    const stockId = ensurePcbaStockMaterial(data, {});
+    const isProject = data.kind === PRODUCT_KIND.project;
+    const pcbId = isProject ? data.materialId : resolvePcbMaterialId(data);
+    const stockId = isProject ? null : ensurePcbaStockMaterial(data, {});
     const result = db
       .prepare(
         `INSERT INTO products (
           product_code, category, product_name, model, spec, package, unit, brand,
-          material_id, stock_material_id, remark
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          material_id, stock_material_id, kind, remark
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         data.productCode,
@@ -430,6 +472,7 @@ export function createProduct(body) {
         data.brand,
         pcbId,
         stockId,
+        data.kind,
         data.remark
       );
     const id = Number(result.lastInsertRowid);
@@ -445,6 +488,28 @@ export function createProduct(body) {
   }
 }
 
+function assertKindChange(db, current, nextKind) {
+  const from = normalizeProductKind(current.kind, PRODUCT_KIND.assembly);
+  if (from === nextKind) return;
+  if (nextKind === PRODUCT_KIND.project) {
+    const bom = db.prepare('SELECT id FROM boms WHERE product_id = ? LIMIT 1').get(current.id);
+    if (bom) throw new AppError('该组成已有 BOM，不能改成项目。BOM 要留在组成上。', 400);
+    const usedAsAsm = db
+      .prepare('SELECT id FROM product_components WHERE assembly_id = ? LIMIT 1')
+      .get(current.id);
+    if (usedAsAsm) throw new AppError('该组成已被项目引用，不能改成项目', 400);
+    const usedItem = db
+      .prepare('SELECT id FROM work_order_items WHERE assembly_id = ? LIMIT 1')
+      .get(current.id);
+    if (usedItem) throw new AppError('该组成已用于生产单，不能改成项目', 400);
+  } else {
+    const comps = db
+      .prepare('SELECT id FROM product_components WHERE project_id = ? LIMIT 1')
+      .get(current.id);
+    if (comps) throw new AppError('请先清空组成清单，再改成组成', 400);
+  }
+}
+
 export function updateProduct(id, body) {
   const current = getDb().prepare('SELECT * FROM products WHERE id = ?').get(Number(id));
   if (!current) throw new AppError('产品不存在', 404);
@@ -453,6 +518,7 @@ export function updateProduct(id, body) {
       productCode: body.productCode ?? current.product_code,
       productName: body.productName ?? current.product_name,
       category: body.category !== undefined ? body.category : current.category,
+      kind: body.kind !== undefined ? body.kind : current.kind,
       model: body.model !== undefined ? body.model : current.model,
       spec: body.spec !== undefined ? body.spec : current.spec,
       package: body.package !== undefined ? body.package : current.package,
@@ -474,15 +540,20 @@ export function updateProduct(id, body) {
   if (dup) throw new AppError('产品编码已存在', 400);
 
   const db = getDb();
+  assertKindChange(db, current, data.kind);
   db.exec('BEGIN');
   try {
-    const pcbId =
-      body.materialId !== undefined
+    const isProject = data.kind === PRODUCT_KIND.project;
+    const pcbId = isProject
+      ? data.materialId
+      : body.materialId !== undefined
         ? data.materialId
         : data.materialId || resolvePcbMaterialId(data);
-    const stockId = ensurePcbaStockMaterial(data, {
-      existingStockId: current.stock_material_id,
-    });
+    const stockId = isProject
+      ? null
+      : ensurePcbaStockMaterial(data, {
+          existingStockId: current.stock_material_id,
+        });
     // 编码变更时同步成品 PCBA 库存物料编码，不改 PCB 空板编码
     if (
       stockId &&
@@ -502,7 +573,7 @@ export function updateProduct(id, body) {
     db.prepare(
       `UPDATE products SET
         product_code=?, category=?, product_name=?, model=?, spec=?, package=?,
-        unit=?, brand=?, material_id=?, stock_material_id=?, remark=?,
+        unit=?, brand=?, material_id=?, stock_material_id=?, kind=?, remark=?,
         updated_at=datetime('now','localtime')
        WHERE id=?`
     ).run(
@@ -516,6 +587,7 @@ export function updateProduct(id, body) {
       data.brand,
       pcbId,
       stockId,
+      data.kind,
       data.remark,
       Number(id)
     );
@@ -580,6 +652,56 @@ export function updateKnowledge(id, body = {}) {
   return getProduct(id);
 }
 
+export function setProductComponents(id, body = {}) {
+  const db = getDb();
+  const project = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(id));
+  if (!project) throw new AppError('产品不存在', 404);
+  if ((project.kind || PRODUCT_KIND.assembly) !== PRODUCT_KIND.project) {
+    throw new AppError('只有项目才能维护组成清单', 400);
+  }
+  const items = Array.isArray(body.items) ? body.items : [];
+  const seen = new Set();
+  const normalized = items.map((it, idx) => {
+    const assemblyId = Number(it.assemblyId);
+    if (!assemblyId) throw new AppError(`第 ${idx + 1} 行请选择组成`, 400);
+    if (assemblyId === Number(id)) throw new AppError('项目不能引用自己', 400);
+    if (seen.has(assemblyId)) throw new AppError('同一组成不能重复添加', 400);
+    seen.add(assemblyId);
+    const asm = db.prepare('SELECT id, kind, product_name FROM products WHERE id = ?').get(assemblyId);
+    if (!asm) throw new AppError('组成不存在', 400);
+    if ((asm.kind || PRODUCT_KIND.assembly) !== PRODUCT_KIND.assembly) {
+      throw new AppError(`${asm.product_name} 不是组成，不能加入项目`, 400);
+    }
+    const qtyPer = it.qtyPer != null && it.qtyPer !== '' ? Number(it.qtyPer) : 1;
+    if (!Number.isFinite(qtyPer) || qtyPer <= 0) {
+      throw new AppError(`${asm.product_name} 每套数量必须大于 0`, 400);
+    }
+    return {
+      assemblyId,
+      qtyPer,
+      sortNo: Number(it.sortNo) || idx + 1,
+      remark: it.remark ? String(it.remark).trim() : null,
+    };
+  });
+
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM product_components WHERE project_id = ?').run(Number(id));
+    const ins = db.prepare(
+      `INSERT INTO product_components (project_id, assembly_id, qty_per, sort_no, remark)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    for (const it of normalized) {
+      ins.run(Number(id), it.assemblyId, it.qtyPer, it.sortNo, it.remark);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return getProduct(id);
+}
+
 export function deleteProduct(id) {
   const db = getDb();
   const row = db.prepare('SELECT id FROM products WHERE id = ?').get(Number(id));
@@ -590,6 +712,16 @@ export function deleteProduct(id) {
   if (used) throw new AppError('产品已关联生产单，不能删除', 400);
   const bom = db.prepare('SELECT id FROM boms WHERE product_id = ? LIMIT 1').get(Number(id));
   if (bom) throw new AppError('产品已关联 BOM，请先处理 BOM', 400);
+  const usedItem = db
+    .prepare('SELECT id FROM work_order_items WHERE assembly_id = ? LIMIT 1')
+    .get(Number(id));
+  if (usedItem) throw new AppError('组成已用于生产单，不能删除', 400);
+  const usedComp = db
+    .prepare(
+      'SELECT id FROM product_components WHERE project_id = ? OR assembly_id = ? LIMIT 1'
+    )
+    .get(Number(id), Number(id));
+  if (usedComp) throw new AppError('已在项目组成清单中使用，不能删除', 400);
   db.prepare('DELETE FROM products WHERE id = ?').run(Number(id));
   return { id: Number(id) };
 }

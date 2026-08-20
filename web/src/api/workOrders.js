@@ -8,6 +8,10 @@ export function fetchWorkOrders(params = {}) {
   return request(`/api/work-orders?${q}`);
 }
 
+export function fetchWorkOrderStats() {
+  return request('/api/work-orders/stats');
+}
+
 export function fetchWorkOrder(id) {
   return request(`/api/work-orders/${id}`);
 }
@@ -29,6 +33,42 @@ export function updateMilestones(id, body) {
 
 export function startProduction(id) {
   return request(`/api/work-orders/${id}/start-production`, { method: 'POST', body: '{}' });
+}
+
+export function confirmPrep(id) {
+  return request(`/api/work-orders/${id}/confirm-prep`, { method: 'POST', body: '{}' });
+}
+
+export function sendToFactory(id, body) {
+  return request(`/api/work-orders/${id}/send-factory`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function addWorkOrderItem(id, body) {
+  return request(`/api/work-orders/${id}/items`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function addProduceQty(id, body) {
+  return request(`/api/work-orders/${id}/produce`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function completeProduction(id) {
+  return request(`/api/work-orders/${id}/complete-production`, { method: 'POST', body: '{}' });
+}
+
+export function addDelivery(id, body) {
+  return request(`/api/work-orders/${id}/deliveries`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
 }
 
 export function addShipment(id, body) {
@@ -61,6 +101,36 @@ export function purchaseFromShortage(id, body) {
 
 export function createKit(id, body) {
   return request(`/api/work-orders/${id}/kit`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function generatePrepList(id) {
+  return request(`/api/work-orders/${id}/prep-list`, { method: 'POST', body: '{}' });
+}
+
+export function fetchPrepList(id) {
+  return request(`/api/work-orders/${id}/prep-list`);
+}
+
+export function updatePrepList(id, body) {
+  return request(`/api/work-orders/${id}/prep-list`, {
+    method: 'PUT',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function recalcPrepList(id) {
+  return request(`/api/work-orders/${id}/prep-list/recalc`, { method: 'POST', body: '{}' });
+}
+
+export function markPrepListPrinted(id) {
+  return request(`/api/work-orders/${id}/prep-list/print`, { method: 'POST', body: '{}' });
+}
+
+export function confirmPrepSend(id, body) {
+  return request(`/api/work-orders/${id}/prep-list/confirm-send`, {
     method: 'POST',
     body: JSON.stringify(body || {}),
   });

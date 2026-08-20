@@ -5,6 +5,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { fetchBom, updateBom } from '../../api/boms';
 import { fetchProducts } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
+import { productBindOptions } from '../../constants/productKinds';
 
 const { Title, Text } = Typography;
 
@@ -34,7 +35,7 @@ export default function BomDetailPage() {
 
   useEffect(() => {
     load();
-    fetchProducts({ page: 1, pageSize: 100 })
+    fetchProducts({ page: 1, pageSize: 200 })
       .then((d) => setProducts(d.list || []))
       .catch(() => {});
   }, [id]);
@@ -70,7 +71,7 @@ export default function BomDetailPage() {
       </Space>
       <Card size="small" style={{ marginBottom: 16 }}>
         <Text>
-          产品：{bom.productCode || '未绑定'} {bom.productName || ''}　录入：
+          组成：{bom.productCode || '未绑定'} {bom.productName || ''}　录入：
           {bom.createdAt ? String(bom.createdAt).slice(0, 16) : '-'}　源文件：
           {bom.sourceFileName || '-'}
           {bom.sourceFilePath ? (
@@ -106,17 +107,18 @@ export default function BomDetailPage() {
             <Form.Item name="version" label="版本">
               <Input style={{ width: 100 }} />
             </Form.Item>
-            <Form.Item name="productId" label="关联产品">
+            <Form.Item
+              name="productId"
+              label="关联组成"
+              extra="项目不能挂 BOM，下拉里会显示为灰色。"
+            >
               <Select
                 allowClear
                 showSearch
                 optionFilterProp="label"
-                placeholder="选择产品档案"
-                style={{ width: 280 }}
-                options={products.map((p) => ({
-                  value: p.id,
-                  label: `${p.productCode} ${p.productName || ''}`,
-                }))}
+                placeholder="选择组成"
+                style={{ width: 360 }}
+                options={productBindOptions(products, { forBom: true })}
               />
             </Form.Item>
             <Button type="primary" htmlType="submit">

@@ -65,6 +65,14 @@ router.put('/:id', authorize('admin', 'warehouse'), (req, res, next) => {
   }
 });
 
+router.put('/:id/components', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, productService.setProductComponents(req.params.id, req.body || {}), '组成清单已保存');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.put('/:id/knowledge', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
     return ok(res, productService.updateKnowledge(req.params.id, req.body || {}), '知识卡已保存');

@@ -22,6 +22,7 @@ import { createMaterial, fetchMaterials, suggestMaterialCode } from '../../api/m
 import { fetchCategories } from '../../api/meta';
 import { fetchProducts } from '../../api/products';
 import { packOptionsForSubcategory } from '../../constants/materialCodePack';
+import { productBindOptions } from '../../constants/productKinds';
 import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
@@ -357,10 +358,14 @@ export default function BomListPage() {
     load();
   }, [page, pageSize]);
 
-  useEffect(() => {
-    fetchProducts({ page: 1, pageSize: 100 })
+  function loadProducts() {
+    fetchProducts({ page: 1, pageSize: 200 })
       .then((d) => setProducts(d.list || []))
       .catch(() => {});
+  }
+
+  useEffect(() => {
+    loadProducts();
     fetchCategories()
       .then(setCategories)
       .catch(() => {});
@@ -380,6 +385,7 @@ export default function BomListPage() {
     form.resetFields();
     form.setFieldsValue({ version: 'V1' });
     resetImportState();
+    loadProducts();
     setOpen(true);
   }
 
@@ -795,16 +801,17 @@ export default function BomListPage() {
           >
             <Input />
           </Form.Item>
-          <Form.Item name="productId" label="关联产品（可选）">
+          <Form.Item
+            name="productId"
+            label="关联组成（可选）"
+            extra="只能选「组成」。若下拉里是灰的，说明该档案建的是项目，请先到产品档案改成组成。"
+          >
             <Select
               allowClear
               showSearch
               optionFilterProp="label"
-              placeholder="选择产品"
-              options={products.map((p) => ({
-                value: p.id,
-                label: `${p.productCode} ${p.productName || ''}`,
-              }))}
+              placeholder="选择组成"
+              options={productBindOptions(products, { forBom: true })}
             />
           </Form.Item>
           <Form.Item label="Excel 文件" required>

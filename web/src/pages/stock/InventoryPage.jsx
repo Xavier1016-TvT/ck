@@ -74,11 +74,13 @@ export default function InventoryPage() {
     spec: undefined,
     package: undefined,
     location: undefined,
+    subcategory: undefined,
   });
   const [columnOptions, setColumnOptions] = useState({
     packages: [],
     specs: [],
     locations: [],
+    subcategories: [],
   });
   const [batchDrawer, setBatchDrawer] = useState({
     open: false,
@@ -107,6 +109,7 @@ export default function InventoryPage() {
           packages: data.packages || [],
           specs: data.specs || [],
           locations: data.locations || [],
+          subcategories: data.subcategories || [],
         })
       )
       .catch(() => {});
@@ -126,6 +129,7 @@ export default function InventoryPage() {
         spec: f.spec,
         package: f.package,
         location: f.location,
+        subcategory: f.subcategory,
       });
       setList(data.list);
       setTotal(data.total);
@@ -266,6 +270,8 @@ export default function InventoryPage() {
       dataIndex: 'subcategory',
       width: 110,
       ellipsis: true,
+      ...optionColumnFilterProps({ options: columnOptions.subcategories }),
+      filteredValue: filters.subcategory || null,
       render: (v, r) => v || r.materialName || '-',
     },
     {
@@ -522,7 +528,7 @@ export default function InventoryPage() {
             库存总览
           </Title>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            只显示当前数量大于 0 的物料。表头可勾选筛分类 / 型号 / 规格 / 库位；点「批次 / 流水」侧栏查看。
+            只显示当前数量大于 0 的物料。表头可勾选筛分类 / 子分类 / 型号 / 规格 / 库位；点「批次 / 流水」侧栏查看。
           </Paragraph>
         </div>
         <Button icon={<UnorderedListOutlined />} onClick={() => navigate('/stock-transactions')}>
@@ -533,7 +539,7 @@ export default function InventoryPage() {
       <Space wrap style={{ marginBottom: 8 }} align="center">
         <Input
           allowClear
-          placeholder="搜索编码 / 型号 / 规格封装 / 子分类"
+          placeholder="搜索编码 / 型号 / 规格 / 功能（如 LDO）"
           style={{ width: 280 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
@@ -586,7 +592,12 @@ export default function InventoryPage() {
         tableLayout="fixed"
         locale={{
           emptyText:
-            filters.category || filters.spec || filters.package || filters.location || filters.q
+            filters.category ||
+            filters.subcategory ||
+            filters.spec ||
+            filters.package ||
+            filters.location ||
+            filters.q
               ? '无匹配库存'
               : '暂无库存，请先「导入盘点」做期初，或「导入入库」',
         }}
@@ -595,6 +606,7 @@ export default function InventoryPage() {
             const next = {
               ...filters,
               category: normalizeFilterValues(tableFilters.category),
+              subcategory: normalizeFilterValues(tableFilters.subcategory),
               spec: normalizeFilterValues(tableFilters.spec),
               package: normalizeFilterValues(tableFilters.package),
               location: normalizeFilterValues(tableFilters.locationRemark),

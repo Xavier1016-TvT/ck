@@ -48,6 +48,10 @@ function migrateSchema() {
     db.exec(`ALTER TABLE materials ADD COLUMN package TEXT`);
     console.log('[db] 已迁移: materials.package');
   }
+  if (!materialCols.includes('func_type')) {
+    db.exec(`ALTER TABLE materials ADD COLUMN func_type TEXT`);
+    console.log('[db] 已迁移: materials.func_type');
+  }
 
   // 物料知识卡扩展：包装容量、图片
   if (tableExists(db, 'material_knowledge')) {
@@ -275,6 +279,593 @@ function migrateSchema() {
 
   migratePhase2Tables(db);
   migrateProductBoardColumns(db);
+  backfillElectromechanicalSubs(db);
+  migrateWorkOrderCockpitTables(db);
+  migratePrepListTables(db);
+  migrateAssemblyModel(db);
+}
+
+/** 机电器件：子类归并到 按键开关/继电器/蜂鸣器/保险丝（不改编码） */
+function backfillElectromechanicalSubs(db) {
+  const relay = db
+    .prepare(
+      `UPDATE materials
+       SET subcategory = '继电器', updated_at = datetime('now', 'localtime')
+       WHERE category = 'switch_fuse'
+         AND IFNULL(TRIM(subcategory), '') = ''
+         AND material_name = '继电器'`
+    )
+    .run();
+  const buzzer = db
+    .prepare(
+      `UPDATE materials
+       SET category = 'switch_fuse',
+           subcategory = '蜂鸣器',
+           updated_at = datetime('now', 'localtime')
+       WHERE category = 'connector'
+         AND IFNULL(TRIM(subcategory), '') = ''
+         AND material_name = '蜂鸣器'`
+    )
+    .run();
+  const keys = db
+    .prepare(
+      `UPDATE materials
+       SET subcategory = '按键开关', updated_at = datetime('now', 'localtime')
+       WHERE category = 'switch_fuse'
+         AND subcategory IN ('拨动开关', '轻触开关')`
+    )
+    .run();
+  const fuse = db
+    .prepare(
+      `UPDATE materials
+       SET subcategory = '保险丝', updated_at = datetime('now', 'localtime')
+       WHERE category = 'switch_fuse'
+         AND subcategory IN ('自恢复保险丝 PTC', 'PTC')`
+    )
+    .run();
+  const antenna = db
+    .prepare(
+      `UPDATE materials
+       SET subcategory = '天线', updated_at = datetime('now', 'localtime')
+       WHERE category = 'switch_fuse'
+         AND IFNULL(TRIM(subcategory), '') = ''
+         AND (material_name LIKE '%天线%' OR spec LIKE '%天线%')`
+    )
+    .run();
+  const other = db
+    .prepare(
+      `UPDATE materials
+       SET subcategory = '其他', updated_at = datetime('now', 'localtime')
+       WHERE category = 'switch_fuse'
+         AND IFNULL(TRIM(subcategory), '') = ''`
+    )
+    .run();
+  if (relay.changes || buzzer.changes || keys.changes || fuse.changes || antenna.changes || other.changes) {
+    console.log(
+      `[db] 已归类机电器件: 继电器 ${relay.changes}，蜂鸣器 ${buzzer.changes}，按键开关 ${keys.changes}，保险丝 ${fuse.changes}，天线 ${antenna.changes}，其他 ${other.changes}（编码未改）`
+    );
+  }
+}
+
+/** 生产驾驶舱：子项 + 客户出货批次（不改动贴回 work_order_shipments） */
+function migrateWorkOrderCockpitTables(db) {
+  if (!tableExists(db, 'work_orders')) return;
+  if (!tableExists(db, 'work_order_items')) {
+    db.exec(`
+CREATE TABLE work_order_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  plan_qty REAL NOT NULL CHECK (plan_qty > 0),
+  produced_qty REAL NOT NULL DEFAULT 0 CHECK (produced_qty >= 0),
+  remark TEXT,
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_items_wo ON work_order_items(work_order_id);
+`);
+    console.log('[db] 已迁移: work_order_items');
+  }
+  if (!tableExists(db, 'work_order_deliveries')) {
+    db.exec(`
+CREATE TABLE work_order_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  batch_no INTEGER NOT NULL DEFAULT 1,
+  ship_date TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_deliv_wo ON work_order_deliveries(work_order_id);
+`);
+    console.log('[db] 已迁移: work_order_deliveries');
+  }
+  const woCols = db.prepare(`PRAGMA table_info(work_orders)`).all().map((c) => c.name);
+  if (!woCols.includes('smt_factory')) {
+    db.exec(`ALTER TABLE work_orders ADD COLUMN smt_factory TEXT`);
+    console.log('[db] 已迁移: work_orders.smt_factory');
+  }
+  for (const col of ['flow_status', 'production_started_at', 'production_completed_at', 'closed_at']) {
+    if (!woCols.includes(col)) {
+      db.exec(`ALTER TABLE work_orders ADD COLUMN ${col} TEXT`);
+      console.log(`[db] 已迁移: work_orders.${col}`);
+    }
+  }
+  const flowBackfill = db
+    .prepare(
+      `UPDATE work_orders SET flow_status = CASE
+         WHEN status = 'closed' THEN 'closed'
+         WHEN status IN ('in_production', 'partial_shipped', 'preparing') THEN 'in_production'
+         ELSE 'draft'
+       END
+       WHERE IFNULL(flow_status, '') = ''`
+    )
+    .run();
+  if (flowBackfill.changes) {
+    console.log(`[db] 已回填 work_orders.flow_status: ${flowBackfill.changes}`);
+  }
+  if (!tableExists(db, 'work_order_produce_logs')) {
+    db.exec(`
+CREATE TABLE work_order_produce_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  work_order_item_id INTEGER,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  production_date TEXT,
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (work_order_item_id) REFERENCES work_order_items(id) ON DELETE CASCADE,
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_produce_wo ON work_order_produce_logs(work_order_id);
+`);
+    console.log('[db] 已迁移: work_order_produce_logs');
+  }
+  if (tableExists(db, 'work_order_produce_logs')) {
+    const logCols = db.prepare(`PRAGMA table_info(work_order_produce_logs)`).all().map((c) => c.name);
+    if (!logCols.includes('production_date')) {
+      db.exec(`ALTER TABLE work_order_produce_logs ADD COLUMN production_date TEXT`);
+      db.exec(
+        `UPDATE work_order_produce_logs
+         SET production_date = date(created_at)
+         WHERE IFNULL(production_date, '') = ''`
+      );
+      console.log('[db] 已迁移: work_order_produce_logs.production_date');
+    }
+  }
+
+  const woCols2 = db.prepare(`PRAGMA table_info(work_orders)`).all().map((c) => c.name);
+  for (const col of ['prep_qty', 'sent_qty']) {
+    if (!woCols2.includes(col)) {
+      db.exec(`ALTER TABLE work_orders ADD COLUMN ${col} REAL NOT NULL DEFAULT 0`);
+      console.log(`[db] 已迁移: work_orders.${col}`);
+    }
+  }
+  const awaitingToProd = db
+    .prepare(
+      `UPDATE work_orders SET flow_status = 'in_production'
+       WHERE flow_status = 'awaiting_ship'`
+    )
+    .run();
+  if (awaitingToProd.changes) {
+    console.log(`[db] 已将待出货并入生产中: ${awaitingToProd.changes}`);
+  }
+
+  if (tableExists(db, 'work_order_items')) {
+    const itemCols = db.prepare(`PRAGMA table_info(work_order_items)`).all().map((c) => c.name);
+    if (!itemCols.includes('prep_status')) {
+      db.exec(`ALTER TABLE work_order_items ADD COLUMN prep_status TEXT`);
+      console.log('[db] 已迁移: work_order_items.prep_status');
+    }
+    for (const col of ['prep_qty', 'sent_qty', 'returned_qty']) {
+      if (!itemCols.includes(col)) {
+        db.exec(`ALTER TABLE work_order_items ADD COLUMN ${col} REAL NOT NULL DEFAULT 0`);
+        console.log(`[db] 已迁移: work_order_items.${col}`);
+      }
+    }
+  }
+
+  if (tableExists(db, 'work_order_shipments')) {
+    const shipCols = db.prepare(`PRAGMA table_info(work_order_shipments)`).all().map((c) => c.name);
+    if (!shipCols.includes('work_order_item_id')) {
+      db.exec(`ALTER TABLE work_order_shipments ADD COLUMN work_order_item_id INTEGER`);
+      console.log('[db] 已迁移: work_order_shipments.work_order_item_id');
+    }
+  }
+
+  if (tableExists(db, 'work_order_milestones')) {
+    const sentFill = db
+      .prepare(
+        `UPDATE work_orders SET sent_qty = plan_qty
+         WHERE IFNULL(sent_qty, 0) = 0
+           AND id IN (SELECT work_order_id FROM work_order_milestones WHERE ship_factory = 1)`
+      )
+      .run();
+    const prepFill = db
+      .prepare(
+        `UPDATE work_orders SET prep_qty = plan_qty
+         WHERE IFNULL(prep_qty, 0) = 0
+           AND id IN (SELECT work_order_id FROM work_order_milestones WHERE prep_done = 1)`
+      )
+      .run();
+    if (sentFill.changes || prepFill.changes) {
+      console.log(`[db] 已回填送厂/备料数量: 送厂 ${sentFill.changes}，备料 ${prepFill.changes}`);
+    }
+  }
+}
+
+/** 备料表：外协库存 / 计划寄送 / 实际寄送 */
+function migratePrepListTables(db) {
+  if (!tableExists(db, 'work_orders')) return;
+  if (!tableExists(db, 'work_order_prep_lists')) {
+    db.exec(`
+CREATE TABLE work_order_prep_lists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'preparing', 'done')),
+  printed_at TEXT,
+  confirmed_at TEXT,
+  confirmed_by INTEGER,
+  remark TEXT,
+  need_reconfirm INTEGER NOT NULL DEFAULT 0 CHECK (need_reconfirm IN (0, 1)),
+  demand_change_summary TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (created_by) REFERENCES users(id),
+  FOREIGN KEY (confirmed_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_prep_list_wo ON work_order_prep_lists(work_order_id);
+`);
+    console.log('[db] 已迁移: work_order_prep_lists');
+  }
+  if (!tableExists(db, 'work_order_prep_items')) {
+    db.exec(`
+CREATE TABLE work_order_prep_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prep_list_id INTEGER NOT NULL,
+  snapshot_id INTEGER,
+  material_id INTEGER,
+  material_code TEXT NOT NULL,
+  material_name TEXT,
+  spec TEXT,
+  package TEXT,
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  bom_qty REAL NOT NULL CHECK (bom_qty >= 0),
+  factory_stock REAL NOT NULL DEFAULT 0 CHECK (factory_stock >= 0),
+  suggested_qty REAL NOT NULL DEFAULT 0 CHECK (suggested_qty >= 0),
+  plan_qty REAL NOT NULL DEFAULT 0 CHECK (plan_qty >= 0),
+  plan_qty_manual INTEGER NOT NULL DEFAULT 0 CHECK (plan_qty_manual IN (0, 1)),
+  actual_qty REAL CHECK (actual_qty IS NULL OR actual_qty >= 0),
+  remark TEXT,
+  pick_checked INTEGER NOT NULL DEFAULT 0 CHECK (pick_checked IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (prep_list_id) REFERENCES work_order_prep_lists(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_prep_items_list ON work_order_prep_items(prep_list_id);
+`);
+    console.log('[db] 已迁移: work_order_prep_items');
+  }
+
+  if (tableExists(db, 'work_order_prep_lists')) {
+    const cols = db.prepare(`PRAGMA table_info(work_order_prep_lists)`).all().map((c) => c.name);
+    if (!cols.includes('need_reconfirm')) {
+      db.exec(`ALTER TABLE work_order_prep_lists ADD COLUMN need_reconfirm INTEGER NOT NULL DEFAULT 0`);
+      console.log('[db] 已迁移: work_order_prep_lists.need_reconfirm');
+    }
+    if (!cols.includes('demand_change_summary')) {
+      db.exec(`ALTER TABLE work_order_prep_lists ADD COLUMN demand_change_summary TEXT`);
+      console.log('[db] 已迁移: work_order_prep_lists.demand_change_summary');
+    }
+  }
+
+  if (!tableExists(db, 'work_order_factory_sends')) {
+    db.exec(`
+CREATE TABLE work_order_factory_sends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  prep_list_id INTEGER,
+  send_date TEXT NOT NULL,
+  smt_factory TEXT,
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (prep_list_id) REFERENCES work_order_prep_lists(id) ON DELETE SET NULL,
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_factory_sends_wo ON work_order_factory_sends(work_order_id);
+`);
+    console.log('[db] 已迁移: work_order_factory_sends');
+  }
+  if (!tableExists(db, 'work_order_factory_send_items')) {
+    db.exec(`
+CREATE TABLE work_order_factory_send_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  send_id INTEGER NOT NULL,
+  material_id INTEGER,
+  material_code TEXT NOT NULL,
+  material_name TEXT,
+  spec TEXT,
+  package TEXT,
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  bom_qty REAL NOT NULL DEFAULT 0,
+  factory_stock REAL NOT NULL DEFAULT 0,
+  suggested_qty REAL NOT NULL DEFAULT 0,
+  plan_qty REAL NOT NULL DEFAULT 0,
+  actual_qty REAL NOT NULL DEFAULT 0,
+  remark TEXT,
+  FOREIGN KEY (send_id) REFERENCES work_order_factory_sends(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_factory_send_items_send ON work_order_factory_send_items(send_id);
+`);
+    console.log('[db] 已迁移: work_order_factory_send_items');
+  }
+
+  backfillFactorySends(db);
+}
+
+function backfillFactorySends(db) {
+  if (!tableExists(db, 'work_order_factory_sends') || !tableExists(db, 'work_order_prep_lists')) return;
+  const pending = db
+    .prepare(
+      `SELECT pl.id AS prep_list_id, pl.work_order_id, pl.confirmed_at, pl.confirmed_by, pl.remark, wo.smt_factory
+       FROM work_order_prep_lists pl
+       JOIN work_orders wo ON wo.id = pl.work_order_id
+       WHERE pl.status = 'done'
+         AND NOT EXISTS (
+           SELECT 1 FROM work_order_factory_sends s WHERE s.work_order_id = pl.work_order_id
+         )`
+    )
+    .all();
+  if (!pending.length) return;
+
+  const insSend = db.prepare(
+    `INSERT INTO work_order_factory_sends (
+       work_order_id, prep_list_id, send_date, smt_factory, remark, created_by, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  const insItem = db.prepare(
+    `INSERT INTO work_order_factory_send_items (
+       send_id, material_id, material_code, material_name, spec, package, sort_no,
+       bom_qty, factory_stock, suggested_qty, plan_qty, actual_qty, remark
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const loadItems = db.prepare(
+    `SELECT * FROM work_order_prep_items WHERE prep_list_id = ? ORDER BY sort_no, id`
+  );
+
+  db.exec('BEGIN');
+  try {
+    for (const row of pending) {
+      const sendDate = row.confirmed_at ? String(row.confirmed_at).slice(0, 10) : null;
+      const createdAt = row.confirmed_at || null;
+      const result = insSend.run(
+        row.work_order_id,
+        row.prep_list_id,
+        sendDate || new Date().toISOString().slice(0, 10),
+        row.smt_factory || null,
+        row.remark || null,
+        row.confirmed_by || null,
+        createdAt || new Date().toISOString().slice(0, 19).replace('T', ' ')
+      );
+      const sendId = Number(result.lastInsertRowid);
+      for (const it of loadItems.all(row.prep_list_id)) {
+        insItem.run(
+          sendId,
+          it.material_id || null,
+          it.material_code,
+          it.material_name || null,
+          it.spec || null,
+          it.package || null,
+          it.sort_no || 0,
+          Number(it.bom_qty) || 0,
+          Number(it.factory_stock) || 0,
+          Number(it.suggested_qty) || 0,
+          Number(it.plan_qty) || 0,
+          it.actual_qty == null ? Number(it.plan_qty) || 0 : Number(it.actual_qty) || 0,
+          it.remark || null
+        );
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  console.log(`[db] 已回填送厂资料: ${pending.length} 单`);
+}
+
+function columnNames(db, table) {
+  return db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+}
+
+/** 项目 / 组成 / BOM 挂组成；历史单板单补组成行，不改快照数量 */
+function migrateAssemblyModel(db) {
+  if (!tableExists(db, 'products')) return;
+
+  const productCols = columnNames(db, 'products');
+  if (!productCols.includes('kind')) {
+    db.exec(`ALTER TABLE products ADD COLUMN kind TEXT NOT NULL DEFAULT 'assembly'`);
+    console.log('[db] 已迁移: products.kind');
+  }
+  db.exec(`UPDATE products SET kind='assembly' WHERE IFNULL(kind,'') = ''`);
+
+  if (!tableExists(db, 'product_components')) {
+    db.exec(`
+CREATE TABLE product_components (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  assembly_id INTEGER NOT NULL,
+  qty_per REAL NOT NULL DEFAULT 1 CHECK (qty_per > 0),
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  remark TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (project_id) REFERENCES products(id) ON DELETE CASCADE,
+  FOREIGN KEY (assembly_id) REFERENCES products(id),
+  UNIQUE (project_id, assembly_id)
+);
+CREATE INDEX IF NOT EXISTS idx_product_components_project ON product_components(project_id);
+CREATE INDEX IF NOT EXISTS idx_product_components_assembly ON product_components(assembly_id);
+`);
+    console.log('[db] 已迁移: product_components');
+  }
+
+  if (tableExists(db, 'work_order_items')) {
+    const cols = columnNames(db, 'work_order_items');
+    if (!cols.includes('assembly_id')) {
+      db.exec(`ALTER TABLE work_order_items ADD COLUMN assembly_id INTEGER`);
+      console.log('[db] 已迁移: work_order_items.assembly_id');
+    }
+    if (!cols.includes('bom_id')) {
+      db.exec(`ALTER TABLE work_order_items ADD COLUMN bom_id INTEGER`);
+      console.log('[db] 已迁移: work_order_items.bom_id');
+    }
+  }
+
+  if (tableExists(db, 'work_order_bom_snapshot')) {
+    const cols = columnNames(db, 'work_order_bom_snapshot');
+    if (!cols.includes('assembly_id')) {
+      db.exec(`ALTER TABLE work_order_bom_snapshot ADD COLUMN assembly_id INTEGER`);
+      console.log('[db] 已迁移: work_order_bom_snapshot.assembly_id');
+    }
+    if (!cols.includes('source_bom_id')) {
+      db.exec(`ALTER TABLE work_order_bom_snapshot ADD COLUMN source_bom_id INTEGER`);
+      console.log('[db] 已迁移: work_order_bom_snapshot.source_bom_id');
+    }
+    if (!cols.includes('work_order_item_id')) {
+      db.exec(`ALTER TABLE work_order_bom_snapshot ADD COLUMN work_order_item_id INTEGER`);
+      console.log('[db] 已迁移: work_order_bom_snapshot.work_order_item_id');
+    }
+    db.exec(`
+      UPDATE work_order_bom_snapshot
+      SET assembly_id = (
+        SELECT wo.product_id FROM work_orders wo WHERE wo.id = work_order_bom_snapshot.work_order_id
+      )
+      WHERE assembly_id IS NULL;
+      UPDATE work_order_bom_snapshot
+      SET source_bom_id = (
+        SELECT wo.bom_id FROM work_orders wo WHERE wo.id = work_order_bom_snapshot.work_order_id
+      )
+      WHERE source_bom_id IS NULL;
+    `);
+  }
+
+  if (tableExists(db, 'work_orders') && tableExists(db, 'work_order_items')) {
+    const missing = db
+      .prepare(
+        `SELECT wo.id, wo.plan_qty, wo.product_id, wo.bom_id, p.product_name
+         FROM work_orders wo
+         JOIN products p ON p.id = wo.product_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM work_order_items i WHERE i.work_order_id = wo.id
+         )`
+      )
+      .all();
+    if (missing.length) {
+      const ins = db.prepare(
+        `INSERT INTO work_order_items (work_order_id, name, plan_qty, remark, sort_no, assembly_id, bom_id)
+         VALUES (?, ?, ?, NULL, 1, ?, ?)`
+      );
+      for (const row of missing) {
+        ins.run(row.id, row.product_name, row.plan_qty, row.product_id, row.bom_id || null);
+      }
+      console.log(`[db] 已回填单板组成行: ${missing.length} 单`);
+    }
+
+    db.exec(`
+      UPDATE work_order_bom_snapshot
+      SET work_order_item_id = (
+        SELECT i.id FROM work_order_items i
+        WHERE i.work_order_id = work_order_bom_snapshot.work_order_id
+          AND i.assembly_id = work_order_bom_snapshot.assembly_id
+        ORDER BY i.id ASC LIMIT 1
+      )
+      WHERE work_order_item_id IS NULL
+        AND assembly_id IS NOT NULL
+        AND (
+          SELECT COUNT(*) FROM work_order_items i
+          WHERE i.work_order_id = work_order_bom_snapshot.work_order_id
+            AND i.assembly_id IS NOT NULL
+        ) = 1;
+    `);
+  }
+
+  if (!tableExists(db, 'work_order_prep_item_sources') && tableExists(db, 'work_order_prep_items')) {
+    db.exec(`
+CREATE TABLE work_order_prep_item_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prep_item_id INTEGER NOT NULL,
+  assembly_id INTEGER,
+  assembly_name TEXT,
+  snapshot_id INTEGER,
+  bom_qty REAL NOT NULL DEFAULT 0,
+  FOREIGN KEY (prep_item_id) REFERENCES work_order_prep_items(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_prep_item_sources_item ON work_order_prep_item_sources(prep_item_id);
+`);
+    console.log('[db] 已迁移: work_order_prep_item_sources');
+  }
+
+  if (tableExists(db, 'work_order_prep_item_sources') && tableExists(db, 'work_order_prep_items')) {
+    const n = db
+      .prepare(
+        `INSERT INTO work_order_prep_item_sources (prep_item_id, assembly_id, assembly_name, snapshot_id, bom_qty)
+         SELECT pi.id, wo.product_id, p.product_name, pi.snapshot_id, pi.bom_qty
+         FROM work_order_prep_items pi
+         JOIN work_order_prep_lists pl ON pl.id = pi.prep_list_id
+         JOIN work_orders wo ON wo.id = pl.work_order_id
+         JOIN products p ON p.id = wo.product_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM work_order_prep_item_sources s WHERE s.prep_item_id = pi.id
+         )`
+      )
+      .run();
+    if (n.changes) console.log(`[db] 已回填备料来源: ${n.changes} 行`);
+  }
+
+  if (!tableExists(db, 'work_order_factory_send_item_sources') && tableExists(db, 'work_order_factory_send_items')) {
+    db.exec(`
+CREATE TABLE work_order_factory_send_item_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  send_item_id INTEGER NOT NULL,
+  assembly_id INTEGER,
+  assembly_name TEXT,
+  bom_qty REAL NOT NULL DEFAULT 0,
+  FOREIGN KEY (send_item_id) REFERENCES work_order_factory_send_items(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_factory_send_item_sources_item ON work_order_factory_send_item_sources(send_item_id);
+`);
+    console.log('[db] 已迁移: work_order_factory_send_item_sources');
+  }
+
+  if (tableExists(db, 'work_order_factory_send_item_sources') && tableExists(db, 'work_order_factory_send_items')) {
+    const n = db
+      .prepare(
+        `INSERT INTO work_order_factory_send_item_sources (send_item_id, assembly_id, assembly_name, bom_qty)
+         SELECT fi.id, wo.product_id, p.product_name, fi.bom_qty
+         FROM work_order_factory_send_items fi
+         JOIN work_order_factory_sends fs ON fs.id = fi.send_id
+         JOIN work_orders wo ON wo.id = fs.work_order_id
+         JOIN products p ON p.id = wo.product_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM work_order_factory_send_item_sources s WHERE s.send_item_id = fi.id
+         )`
+      )
+      .run();
+    if (n.changes) console.log(`[db] 已回填送厂来源: ${n.changes} 行`);
+  }
 }
 
 /** 产品：material_id = PCB 空板；stock_material_id = 成品 PCBA（贴回入库） */
@@ -435,6 +1026,11 @@ CREATE TABLE IF NOT EXISTS work_orders (
   bom_id INTEGER,
   plan_qty REAL NOT NULL CHECK (plan_qty > 0),
   due_date TEXT,
+  smt_factory TEXT,
+  flow_status TEXT,
+  production_started_at TEXT,
+  production_completed_at TEXT,
+  closed_at TEXT,
   status TEXT NOT NULL DEFAULT 'draft'
     CHECK (status IN ('draft', 'preparing', 'in_production', 'partial_shipped', 'closed')),
   material_ready TEXT,

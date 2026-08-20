@@ -42,7 +42,7 @@ const bom = bomService.createBom(
   1
 );
 const wo = workOrderService.createWorkOrder(
-  { productId: product.id, bomId: bom.id, planQty: 5, customerProject: 'smoke' },
+  { productId: product.id, bomId: bom.id, planQty: 5, customerProject: 'smoke', smtFactory: '重庆基地' },
   1
 );
 const dash = dashboardService.getDashboardSummary();

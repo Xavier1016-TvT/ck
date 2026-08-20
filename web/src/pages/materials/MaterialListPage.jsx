@@ -286,6 +286,8 @@ export default function MaterialListPage() {
       无源元器件: 'passive',
       半导体器件: 'semiconductor',
       连接器: 'connector',
+      机电器件: 'switch_fuse',
+      '机电器件（按键、开关、继电器、蜂鸣器）': 'switch_fuse',
       '开关、保险丝': 'switch_fuse',
       开关保险丝: 'switch_fuse',
       PCB: 'pcb',
@@ -717,7 +719,7 @@ export default function MaterialListPage() {
       <Space wrap style={{ marginBottom: 12 }}>
         <Input
           allowClear
-          placeholder="搜索编码 / 型号 / 规格 / 子分类"
+          placeholder="搜索编码 / 型号 / 规格 / 功能（如 LDO）"
           style={{ width: 320 }}
           value={filters.q}
           onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
@@ -812,7 +814,7 @@ export default function MaterialListPage() {
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
             必填：分类、子分类、型号、编码。电感/二极管/MOS/IC 先选包装再生成编码。
-            规格和属性选填。建档后打开档案，补名称、图片、用途等。
+            规格和属性选填。建档后打开档案，可补图片、用途等。
           </Text>
 
           <Space size="middle" style={{ display: 'flex' }} align="start">
@@ -827,7 +829,6 @@ export default function MaterialListPage() {
                 placeholder="选择分类"
                 onChange={(v) => {
                   form.setFieldsValue({ subcategory: undefined, pack: undefined, materialCode: undefined });
-                  if (v === 'mod') form.setFieldValue('subcategory', 'MOD');
                   if (v === 'pcb') form.setFieldValue('subcategory', '裸板');
                   if (v === 'pcba') form.setFieldValue('subcategory', '已贴片');
                 }}

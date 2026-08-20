@@ -7,9 +7,22 @@ export const PRODUCT_CATEGORY_PCBA = 'PCBA';
 /** 默认产品编码前缀（PCBA） */
 export const PRODUCT_CODE_PREFIX_PCBA = 'A1';
 
-export const PRODUCT_CATEGORIES = [
-  { code: 'PCBA', label: 'PCBA', prefix: 'A1' },
-];
+export const PRODUCT_KIND = {
+  assembly: 'assembly',
+  project: 'project',
+};
+
+export const PRODUCT_KIND_LABEL = {
+  assembly: '组成',
+  project: '项目',
+};
+
+export function normalizeProductKind(value, fallback = PRODUCT_KIND.assembly) {
+  const v = String(value || '').trim().toLowerCase();
+  if (v === PRODUCT_KIND.project || v === '项目') return PRODUCT_KIND.project;
+  if (v === PRODUCT_KIND.assembly || v === '组成') return PRODUCT_KIND.assembly;
+  return fallback;
+}
 
 export function resolveProductCodePrefix(category) {
   const text = String(category || '').trim().toUpperCase();

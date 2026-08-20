@@ -4,8 +4,8 @@
  *
  * 新建编码与属性无关，跟已有档案同一套：大类1位 + 子类1位 + 4位流水。
  * 例：电阻 PR0001、电容 PC0001、电感 PL-X0001（小盘）/ PL-D0001（大盘）、
- * IC 为 SI-T/SI-X/SI-D、PCB 裸板 B10001、半成品 MD0001、配件 FC0001。
- * P无源 S半导体 C连接器 K开关保险丝 B PCB A 成品PCBA M 半成品 F 配件
+ * IC 为 SI-T/SI-X/SI-D、PCB 裸板 B10001、半成品 MD0001 / MS0001、配件 FC0001。
+ * P无源 S半导体 C连接器 K机电器件 B PCB A 成品PCBA M 半成品 F 配件
  */
 export const MATERIAL_CATEGORIES = [
   {
@@ -25,8 +25,8 @@ export const MATERIAL_CATEGORIES = [
   },
   {
     code: 'switch_fuse',
-    label: '开关、保险丝',
-    children: ['按键开关', '拨动开关', '轻触开关', '自恢复保险丝 PTC'],
+    label: '机电器件',
+    children: ['按键开关', '继电器', '蜂鸣器', '保险丝', '天线', '其他'],
   },
   {
     code: 'pcb',
@@ -41,7 +41,7 @@ export const MATERIAL_CATEGORIES = [
   {
     code: 'mod',
     label: '半成品',
-    children: ['MOD'],
+    children: ['MOD', '半成品'],
   },
   {
     code: 'accessory',
@@ -87,12 +87,19 @@ export const SUBCATEGORY_LETTER = {
   'connector:排母': 'F',
   'connector:卡座': 'S',
   'switch_fuse:按键开关': 'P',
+  'switch_fuse:继电器': 'Y',
+  'switch_fuse:蜂鸣器': 'B',
+  'switch_fuse:保险丝': 'R',
+  'switch_fuse:天线': 'A',
+  'switch_fuse:其他': 'O',
+  // 旧子类名：编码查找仍能对上
   'switch_fuse:拨动开关': 'T',
   'switch_fuse:轻触开关': 'L',
   'switch_fuse:自恢复保险丝 PTC': 'R',
   'pcb:裸板': '1',
   'pcba:已贴片': '1',
   'mod:MOD': 'D',
+  'mod:半成品': 'S',
   'accessory:电容器': 'C',
 };
 
@@ -177,12 +184,18 @@ export const TYPE_CODE_ABBR = {
   'connector:排母': 'SOCK',
   'connector:卡座': 'SLOT',
   'switch_fuse:按键开关': 'SW',
+  'switch_fuse:继电器': 'RLY',
+  'switch_fuse:蜂鸣器': 'BZ',
+  'switch_fuse:保险丝': 'FUSE',
+  'switch_fuse:天线': 'ANT',
+  'switch_fuse:其他': 'OTH',
   'switch_fuse:拨动开关': 'TGL',
   'switch_fuse:轻触开关': 'TACT',
   'switch_fuse:自恢复保险丝 PTC': 'PTC',
   'pcb:裸板': 'PCB',
   'pcba:已贴片': 'PCBA',
   'mod:MOD': 'MD',
+  'mod:半成品': 'HF',
   'accessory:电容器': 'ACC',
 };
 
@@ -232,11 +245,8 @@ export function isValidSubcategory(categoryCode, subcategory) {
   const cat = MATERIAL_CATEGORIES.find((c) => c.code === categoryCode);
   if (!cat) return false;
   if (cat.children.includes(subcategory)) return true;
-  // 兼容旧子类名：半成品/模块 → MOD
-  if (categoryCode === 'mod' && ['半成品', '模块', 'mod'].includes(subcategory)) {
-    return true;
-  }
-  return false;
+  const normalized = normalizeSubcategory(categoryCode, subcategory);
+  return !!(normalized && cat.children.includes(normalized));
 }
 
 /** 子类规范化（旧名归并） */
@@ -244,7 +254,14 @@ export function normalizeSubcategory(categoryCode, subcategory) {
   if (subcategory == null || subcategory === '') return null;
   const sub = String(subcategory).trim();
   if (categoryCode === 'mod') {
-    if (['半成品', '模块', 'mod', 'MOD'].includes(sub)) return 'MOD';
+    if (['模块', 'mod', 'MOD'].includes(sub)) return 'MOD';
+    if (sub === '半成品') return '半成品';
+  }
+  if (categoryCode === 'switch_fuse') {
+    if (['拨动开关', '轻触开关', '按键开关'].includes(sub)) return '按键开关';
+    if (['自恢复保险丝 PTC', 'PTC', '保险丝'].includes(sub)) return '保险丝';
+    if (['天线', '天线座', '天线/天线座'].includes(sub)) return '天线';
+    if (['其他', '其它'].includes(sub)) return '其他';
   }
   return sub;
 }
@@ -262,6 +279,8 @@ export function resolveCategoryCode(raw) {
     无源元器件: 'passive',
     半导体器件: 'semiconductor',
     连接器: 'connector',
+    机电器件: 'switch_fuse',
+    '机电器件（按键、开关、继电器、蜂鸣器）': 'switch_fuse',
     '开关、保险丝': 'switch_fuse',
     开关保险丝: 'switch_fuse',
     PCB: 'pcb',

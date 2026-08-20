@@ -25,6 +25,8 @@ import BomListPage from './pages/boms/BomListPage';
 import BomDetailPage from './pages/boms/BomDetailPage';
 import WorkOrderListPage from './pages/production/WorkOrderListPage';
 import WorkOrderDetailPage from './pages/production/WorkOrderDetailPage';
+import PrepListPage from './pages/production/PrepListPage';
+import PrepListPrintPage from './pages/production/PrepListPrintPage';
 import PurchaseListPage from './pages/purchases/PurchaseListPage';
 import PurchaseDetailPage from './pages/purchases/PurchaseDetailPage';
 import KitListPage from './pages/kits/KitListPage';
@@ -48,6 +50,7 @@ export default function App() {
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route element={<RequireAuth />}>
+                <Route path="/production/:id/prep/print" element={<PrepListPrintPage />} />
                 <Route element={<AppLayout />}>
                   <Route path="/" element={<Navigate to="/home" replace />} />
                   <Route path="/home" element={<HomePage />} />
@@ -62,6 +65,7 @@ export default function App() {
                   <Route path="/boms/:id" element={<BomDetailPage />} />
                   <Route path="/production" element={<WorkOrderListPage />} />
                   <Route path="/production/:id" element={<WorkOrderDetailPage />} />
+                  <Route path="/production/:id/prep" element={<PrepListPage />} />
                   <Route path="/purchases" element={<PurchaseListPage />} />
                   <Route path="/purchases/:id" element={<PurchaseDetailPage />} />
                   <Route path="/kits" element={<KitListPage />} />

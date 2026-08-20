@@ -28,7 +28,7 @@ export default function HomePage() {
               </Button>
             }
           >
-            五步流程：BOM → 匹配 → 采购 → 配料 → 贴回结单
+            生产看板：未下单 → 生产中 → 已结单
           </Card>
         </Col>
         <Col xs={24} md={8}>

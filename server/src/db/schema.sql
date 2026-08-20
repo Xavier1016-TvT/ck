@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS materials (
   category TEXT NOT NULL,
   subcategory TEXT,
   unit TEXT NOT NULL DEFAULT 'PCS',
-  manufacturer TEXT,         -- 品牌
+  manufacturer TEXT,         -- 品牌（界面「属性」）
+  func_type TEXT,            -- IC 功能：LDO / DC-DC / 电流计… 仅供搜索，不进编码
   mpn TEXT,
   min_stock REAL NOT NULL DEFAULT 0,
   remark TEXT,
@@ -255,6 +256,7 @@ CREATE TABLE IF NOT EXISTS products (
   brand TEXT,
   material_id INTEGER,
   stock_material_id INTEGER,
+  kind TEXT NOT NULL DEFAULT 'assembly' CHECK (kind IN ('assembly', 'project')),
   remark TEXT,
   status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -264,6 +266,22 @@ CREATE TABLE IF NOT EXISTS products (
 );
 
 CREATE INDEX IF NOT EXISTS idx_products_name ON products(product_name);
+
+-- 项目引用组成（不复制 BOM）
+CREATE TABLE IF NOT EXISTS product_components (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  assembly_id INTEGER NOT NULL,
+  qty_per REAL NOT NULL DEFAULT 1 CHECK (qty_per > 0),
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  remark TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (project_id) REFERENCES products(id) ON DELETE CASCADE,
+  FOREIGN KEY (assembly_id) REFERENCES products(id),
+  UNIQUE (project_id, assembly_id)
+);
+CREATE INDEX IF NOT EXISTS idx_product_components_project ON product_components(project_id);
+CREATE INDEX IF NOT EXISTS idx_product_components_assembly ON product_components(assembly_id);
 
 CREATE TABLE IF NOT EXISTS product_knowledge (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -350,6 +368,13 @@ CREATE TABLE IF NOT EXISTS work_orders (
   bom_id INTEGER,
   plan_qty REAL NOT NULL CHECK (plan_qty > 0),
   due_date TEXT,
+  smt_factory TEXT,
+  flow_status TEXT,
+  production_started_at TEXT,
+  production_completed_at TEXT,
+  closed_at TEXT,
+  prep_qty REAL NOT NULL DEFAULT 0 CHECK (prep_qty >= 0),
+  sent_qty REAL NOT NULL DEFAULT 0 CHECK (sent_qty >= 0),
   status TEXT NOT NULL DEFAULT 'draft'
     CHECK (status IN ('draft', 'preparing', 'in_production', 'partial_shipped', 'closed')),
   material_ready TEXT,
@@ -379,6 +404,9 @@ CREATE TABLE IF NOT EXISTS work_order_bom_snapshot (
   required_qty REAL NOT NULL CHECK (required_qty > 0),
   designator TEXT,
   remark TEXT,
+  assembly_id INTEGER,
+  source_bom_id INTEGER,
+  work_order_item_id INTEGER,
   FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
   FOREIGN KEY (material_id) REFERENCES materials(id)
 );
@@ -475,6 +503,7 @@ CREATE INDEX IF NOT EXISTS idx_kit_items_order ON kit_items(kit_order_id);
 CREATE TABLE IF NOT EXISTS work_order_shipments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   work_order_id INTEGER NOT NULL,
+  work_order_item_id INTEGER,
   ship_date TEXT NOT NULL,
   quantity REAL NOT NULL CHECK (quantity > 0),
   express_no TEXT,
@@ -489,3 +518,158 @@ CREATE TABLE IF NOT EXISTS work_order_shipments (
 );
 
 CREATE INDEX IF NOT EXISTS idx_wo_ship_wo ON work_order_shipments(work_order_id);
+
+-- 产品组成（底板/核心板等）：需求、备料、送厂、贴回
+CREATE TABLE IF NOT EXISTS work_order_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  plan_qty REAL NOT NULL CHECK (plan_qty > 0),
+  produced_qty REAL NOT NULL DEFAULT 0 CHECK (produced_qty >= 0),
+  prep_status TEXT,
+  prep_qty REAL NOT NULL DEFAULT 0 CHECK (prep_qty >= 0),
+  sent_qty REAL NOT NULL DEFAULT 0 CHECK (sent_qty >= 0),
+  returned_qty REAL NOT NULL DEFAULT 0 CHECK (returned_qty >= 0),
+  remark TEXT,
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  assembly_id INTEGER,
+  bom_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (assembly_id) REFERENCES products(id),
+  FOREIGN KEY (bom_id) REFERENCES boms(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_items_wo ON work_order_items(work_order_id);
+
+-- 客户出货批次（与 work_order_shipments 贴回入库分开）
+CREATE TABLE IF NOT EXISTS work_order_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  batch_no INTEGER NOT NULL DEFAULT 1,
+  ship_date TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_deliv_wo ON work_order_deliveries(work_order_id);
+
+-- 旧内部生产记录（外包模式不再使用，保留表以免已有库报错）
+CREATE TABLE IF NOT EXISTS work_order_produce_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  work_order_item_id INTEGER,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  production_date TEXT,
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (work_order_item_id) REFERENCES work_order_items(id) ON DELETE CASCADE,
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_produce_wo ON work_order_produce_logs(work_order_id);
+
+-- 备料表：BOM需求 / 外协库存 / 计划寄送 / 实际寄送 四个数量独立保存
+CREATE TABLE IF NOT EXISTS work_order_prep_lists (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'preparing', 'done')),
+  printed_at TEXT,
+  confirmed_at TEXT,
+  confirmed_by INTEGER,
+  remark TEXT,
+  need_reconfirm INTEGER NOT NULL DEFAULT 0 CHECK (need_reconfirm IN (0, 1)),
+  demand_change_summary TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (created_by) REFERENCES users(id),
+  FOREIGN KEY (confirmed_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_prep_list_wo ON work_order_prep_lists(work_order_id);
+
+CREATE TABLE IF NOT EXISTS work_order_prep_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prep_list_id INTEGER NOT NULL,
+  snapshot_id INTEGER,
+  material_id INTEGER,
+  material_code TEXT NOT NULL,
+  material_name TEXT,
+  spec TEXT,
+  package TEXT,
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  bom_qty REAL NOT NULL CHECK (bom_qty >= 0),
+  factory_stock REAL NOT NULL DEFAULT 0 CHECK (factory_stock >= 0),
+  suggested_qty REAL NOT NULL DEFAULT 0 CHECK (suggested_qty >= 0),
+  plan_qty REAL NOT NULL DEFAULT 0 CHECK (plan_qty >= 0),
+  plan_qty_manual INTEGER NOT NULL DEFAULT 0 CHECK (plan_qty_manual IN (0, 1)),
+  actual_qty REAL CHECK (actual_qty IS NULL OR actual_qty >= 0),
+  remark TEXT,
+  pick_checked INTEGER NOT NULL DEFAULT 0 CHECK (pick_checked IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (prep_list_id) REFERENCES work_order_prep_lists(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_prep_items_list ON work_order_prep_items(prep_list_id);
+
+CREATE TABLE IF NOT EXISTS work_order_prep_item_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prep_item_id INTEGER NOT NULL,
+  assembly_id INTEGER,
+  assembly_name TEXT,
+  snapshot_id INTEGER,
+  bom_qty REAL NOT NULL DEFAULT 0,
+  FOREIGN KEY (prep_item_id) REFERENCES work_order_prep_items(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_prep_item_sources_item ON work_order_prep_item_sources(prep_item_id);
+
+-- 送厂资料：确认送厂时冻结，便于事后追溯寄了什么、寄了多少
+CREATE TABLE IF NOT EXISTS work_order_factory_sends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  prep_list_id INTEGER,
+  send_date TEXT NOT NULL,
+  smt_factory TEXT,
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (prep_list_id) REFERENCES work_order_prep_lists(id) ON DELETE SET NULL,
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_factory_sends_wo ON work_order_factory_sends(work_order_id);
+
+CREATE TABLE IF NOT EXISTS work_order_factory_send_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  send_id INTEGER NOT NULL,
+  material_id INTEGER,
+  material_code TEXT NOT NULL,
+  material_name TEXT,
+  spec TEXT,
+  package TEXT,
+  sort_no INTEGER NOT NULL DEFAULT 1,
+  bom_qty REAL NOT NULL DEFAULT 0,
+  factory_stock REAL NOT NULL DEFAULT 0,
+  suggested_qty REAL NOT NULL DEFAULT 0,
+  plan_qty REAL NOT NULL DEFAULT 0,
+  actual_qty REAL NOT NULL DEFAULT 0,
+  remark TEXT,
+  FOREIGN KEY (send_id) REFERENCES work_order_factory_sends(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_factory_send_items_send ON work_order_factory_send_items(send_id);
+
+CREATE TABLE IF NOT EXISTS work_order_factory_send_item_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  send_item_id INTEGER NOT NULL,
+  assembly_id INTEGER,
+  assembly_name TEXT,
+  bom_qty REAL NOT NULL DEFAULT 0,
+  FOREIGN KEY (send_item_id) REFERENCES work_order_factory_send_items(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_wo_factory_send_item_sources_item ON work_order_factory_send_item_sources(send_item_id);

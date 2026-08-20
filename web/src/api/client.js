@@ -27,15 +27,25 @@ export async function request(path, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, {
-    ...options,
-    headers,
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new Error('连不上后端，请稍后重试');
+  }
 
+  const text = await res.text();
   let body;
   try {
-    body = await res.json();
+    body = text ? JSON.parse(text) : null;
   } catch {
+    throw new Error(res.status >= 500 ? '后端暂时不可用，请稍后重试' : '服务器响应异常');
+  }
+
+  if (!body || typeof body !== 'object') {
     throw new Error('服务器响应异常');
   }
 
