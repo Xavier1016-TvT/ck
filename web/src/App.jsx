@@ -27,10 +27,12 @@ import WorkOrderListPage from './pages/production/WorkOrderListPage';
 import WorkOrderDetailPage from './pages/production/WorkOrderDetailPage';
 import PrepListPage from './pages/production/PrepListPage';
 import PrepListPrintPage from './pages/production/PrepListPrintPage';
+import BatchReturnPage from './pages/production/BatchReturnPage';
 import PurchaseListPage from './pages/purchases/PurchaseListPage';
 import PurchaseDetailPage from './pages/purchases/PurchaseDetailPage';
+import PurchaseRequestPage from './pages/purchases/PurchaseRequestPage';
+import SupplierListPage from './pages/purchases/SupplierListPage';
 import KitListPage from './pages/kits/KitListPage';
-import KitDetailPage from './pages/kits/KitDetailPage';
 import DashboardPage from './pages/dashboard/DashboardPage';
 
 export default function App() {
@@ -64,12 +66,15 @@ export default function App() {
                   <Route path="/boms" element={<BomListPage />} />
                   <Route path="/boms/:id" element={<BomDetailPage />} />
                   <Route path="/production" element={<WorkOrderListPage />} />
+                  <Route path="/production/returns" element={<BatchReturnPage />} />
                   <Route path="/production/:id" element={<WorkOrderDetailPage />} />
                   <Route path="/production/:id/prep" element={<PrepListPage />} />
                   <Route path="/purchases" element={<PurchaseListPage />} />
+                  <Route path="/purchases/suppliers" element={<SupplierListPage />} />
+                  <Route path="/purchases/requests/:id" element={<PurchaseRequestPage />} />
                   <Route path="/purchases/:id" element={<PurchaseDetailPage />} />
                   <Route path="/kits" element={<KitListPage />} />
-                  <Route path="/kits/:id" element={<KitDetailPage />} />
+                  <Route path="/kits/:id" element={<PrepListPage />} />
                   <Route path="/inventory" element={<InventoryPage />} />
                   <Route path="/pending-stock" element={<Navigate to="/pending-stock/purchase" replace />} />
                   <Route path="/pending-stock/:type" element={<PendingStockPage />} />

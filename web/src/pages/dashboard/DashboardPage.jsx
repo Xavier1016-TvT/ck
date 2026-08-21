@@ -18,13 +18,10 @@ import Table from '../../components/StickyTable';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { fetchWorkOrderStats, fetchWorkOrders } from '../../api/workOrders';
 import ProductionFlowBar from '../../components/ProductionFlowBar';
-import {
-  PRODUCTION_FLOW,
-  PRODUCTION_FLOW_COLOR,
-  PRODUCTION_SUB_STAGE,
-  PRODUCTION_SUB_STAGE_COLOR,
-} from '../../constants/productionFlow';
+import { workOrderTableColumns } from '../production/workOrderTableColumns';
+import { PRODUCTION_FLOW } from '../../constants/productionFlow';
 import { SMT_FACTORY_OPTIONS } from '../../constants/smtFactories';
+import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
 
@@ -51,6 +48,8 @@ function dueTone(level) {
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [searchParams, setSearchParams] = useSearchParams();
   const [loading, setLoading] = useState(false);
   const [list, setList] = useState([]);
@@ -64,17 +63,17 @@ export default function DashboardPage() {
     draft: 0,
     in_production: 0,
     closed: 0,
+    aborted: 0,
   });
   const [planQty, setPlanQty] = useState({
     draft: 0,
     in_production: 0,
     closed: 0,
+    aborted: 0,
   });
-  const [subStageCounts, setSubStageCounts] = useState({});
   const [today, setToday] = useState(null);
   const [inProduction, setInProduction] = useState([]);
   const [dueAlerts, setDueAlerts] = useState([]);
-  const [prepAlerts, setPrepAlerts] = useState([]);
 
   async function load(next = {}) {
     const p = next.page ?? page;
@@ -91,7 +90,7 @@ export default function DashboardPage() {
           q: keyword,
           status: st,
           sort: 'due_date',
-          order: st === 'closed' ? 'desc' : 'asc',
+          order: st === 'closed' || st === 'aborted' ? 'desc' : 'asc',
           smtFactory: factory,
         }),
         fetchWorkOrderStats(),
@@ -102,11 +101,9 @@ export default function DashboardPage() {
       setPageSize(data.pageSize || ps);
       setCounts(stats.counts || counts);
       setPlanQty(stats.planQty || planQty);
-      setSubStageCounts(stats.subStageCounts || {});
       setToday(stats.today || null);
       setInProduction(stats.inProduction || []);
       setDueAlerts(stats.dueAlerts || []);
-      setPrepAlerts(stats.prepAlerts || []);
     } catch (e) {
       message.error(e.message || '加载失败');
     } finally {
@@ -134,52 +131,10 @@ export default function DashboardPage() {
         生产看板
       </Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-        未下单 → 生产中 → 已结单。生产中看阶段：备料、送厂、贴回、出货。点行进入详情。
+        状态只看这单还在不在做。数量看需求、贴回和还差多少。点卡片筛选，点行进详情。
       </Text>
 
       <ProductionFlowBar counts={counts} planQty={planQty} value={status} onChange={clickFlow} />
-
-      <Card size="small" title="生产中当前阶段" style={{ marginBottom: 16 }}>
-        <Space wrap>
-          {PRODUCTION_SUB_STAGE.map((s) => (
-            <Tag key={s.key} color={s.color}>
-              {s.label} {subStageCounts[s.key] || 0}
-            </Tag>
-          ))}
-        </Space>
-      </Card>
-
-      <Card size="small" title="备料异常" style={{ marginBottom: 16 }}>
-        {!prepAlerts.length ? (
-          <Text type="secondary">当前没有缺料订单</Text>
-        ) : (
-          prepAlerts.map((row) => (
-            <div
-              key={row.workOrderId}
-              onClick={() => navigate(`/production/${row.workOrderId}/prep`)}
-              style={{
-                padding: '8px 0',
-                cursor: 'pointer',
-                borderBottom: '1px solid #f0f0f0',
-              }}
-            >
-              <Text strong>{row.productName}</Text>
-              <div style={{ marginTop: 4 }}>
-                {row.shortages.map((s) => (
-                  <div key={`${row.workOrderId}-${s.materialCode}`}>
-                    <Text type="danger">
-                      缺料：{s.materialName} {s.shortageQty} PCS
-                    </Text>
-                  </div>
-                ))}
-                {row.shortageCount > row.shortages.length ? (
-                  <Text type="secondary">等 {row.shortageCount} 种</Text>
-                ) : null}
-              </div>
-            </div>
-          ))
-        )}
-      </Card>
 
       <Card size="small" title="今日数量" style={{ marginBottom: 16 }}>
         <Row gutter={[16, 12]}>
@@ -187,18 +142,18 @@ export default function DashboardPage() {
             <Statistic title="今日贴回" value={today?.returnedQty || 0} suffix="PCS" valueStyle={{ fontSize: 22 }} />
           </Col>
           <Col xs={12} sm={8} md={6}>
-            <Statistic title="今日出货" value={today?.shippedQty || 0} suffix="PCS" valueStyle={{ fontSize: 22 }} />
-          </Col>
-          <Col xs={12} sm={8} md={6}>
-            <Statistic title="待贴回" value={today?.pendingReturnQty || 0} suffix="PCS" valueStyle={{ fontSize: 22 }} />
-          </Col>
-          <Col xs={12} sm={8} md={6}>
             <Statistic
-              title="待出货"
-              value={today?.pendingShipQty || 0}
+              title="待贴回"
+              value={today?.pendingReturnQty || 0}
               suffix="PCS"
-              valueStyle={{ fontSize: 22, color: (today?.pendingShipQty || 0) > 0 ? '#d46b08' : undefined }}
+              valueStyle={{ fontSize: 22, color: (today?.pendingReturnQty || 0) > 0 ? '#d46b08' : undefined }}
             />
+          </Col>
+          <Col xs={12} sm={8} md={6}>
+            <Statistic title="生产中" value={counts.in_production || 0} suffix="单" valueStyle={{ fontSize: 22 }} />
+          </Col>
+          <Col xs={12} sm={8} md={6}>
+            <Statistic title="生产中需求" value={planQty.in_production || 0} suffix="PCS" valueStyle={{ fontSize: 22 }} />
           </Col>
         </Row>
       </Card>
@@ -218,15 +173,14 @@ export default function DashboardPage() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                   <Text strong>{wo.productName || wo.productCode || wo.orderNo}</Text>
                   <Space size={8} wrap>
-                    {wo.subStageLabel ? (
-                      <Tag color={PRODUCTION_SUB_STAGE_COLOR[wo.subStage]}>{wo.subStageLabel}</Tag>
-                    ) : null}
+                    <Tag color={wo.prepSituation === 'ready' ? 'success' : 'processing'}>
+                      {wo.prepSituationLabel || '备料中'}
+                    </Tag>
                     <Text type="secondary">交期 {wo.dueDate || '-'}</Text>
                   </Space>
                 </div>
                 <div style={{ color: 'rgba(0,0,0,0.55)', margin: '4px 0' }}>
-                  已贴回 {wo.returnedQty} / {wo.planQty}
-                  {'　'}已出货 {wo.shippedQty}
+                  需求 {wo.planQty}　已贴回 {wo.returnedQty}　待贴回 {wo.pendingReturnQty}
                   {'　'}
                   {pct}%
                 </div>
@@ -263,7 +217,7 @@ export default function DashboardPage() {
             >
               <span>
                 <Text strong style={{ color: dueTone(wo.dueAlert.level) }}>
-                  ⚠️ {wo.dueAlert.label}
+                  {wo.dueAlert.label}
                 </Text>
                 <Text style={{ marginLeft: 12 }}>{wo.productName || wo.productCode || wo.orderNo}</Text>
               </span>
@@ -276,7 +230,7 @@ export default function DashboardPage() {
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder="搜索订单号 / 产品 / 项目"
+          placeholder="产品 / 单号 / 项目"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onPressEnter={() => {
@@ -287,7 +241,7 @@ export default function DashboardPage() {
         />
         <Select
           allowClear
-          placeholder="外包工厂"
+          placeholder="外协厂"
           style={{ width: 140 }}
           value={smtFactory}
           onChange={(v) => {
@@ -308,13 +262,18 @@ export default function DashboardPage() {
         <Button icon={<ReloadOutlined />} onClick={() => load()}>
           刷新
         </Button>
+        {canEdit ? (
+          <Button type="primary" onClick={() => navigate('/production/returns')}>
+            批量贴回
+          </Button>
+        ) : null}
       </Space>
 
       <Table
         rowKey="id"
         loading={loading}
         dataSource={list}
-        scroll={{ x: 1200 }}
+        scroll={{ x: 1220 }}
         pagination={{
           current: page,
           pageSize,
@@ -329,36 +288,7 @@ export default function DashboardPage() {
           onClick: () => navigate(`/production/${row.id}`),
           style: { cursor: 'pointer' },
         })}
-        columns={[
-          { title: '订单号', dataIndex: 'orderNo', width: 140 },
-          {
-            title: '产品/项目',
-            render: (_, r) => (
-              <span>
-                {r.productName || r.productCode || '-'}
-                {r.customerProject ? <Text type="secondary">　{r.customerProject}</Text> : null}
-              </span>
-            ),
-          },
-          { title: '外包工厂', dataIndex: 'smtFactory', width: 110, render: (v) => v || '-' },
-          { title: '需求', dataIndex: 'planQty', width: 80 },
-          { title: '已贴回', dataIndex: 'returnedQty', width: 80 },
-          { title: '已出货', dataIndex: 'shippedQty', width: 80 },
-          { title: '待出货', dataIndex: 'pendingShipQty', width: 80 },
-          {
-            title: '状态',
-            width: 160,
-            render: (_, r) => (
-              <Space size={4} wrap>
-                <Tag color={PRODUCTION_FLOW_COLOR[r.cockpitStatus]}>{r.cockpitStatusLabel}</Tag>
-                {r.subStageLabel ? (
-                  <Tag color={PRODUCTION_SUB_STAGE_COLOR[r.subStage]}>{r.subStageLabel}</Tag>
-                ) : null}
-              </Space>
-            ),
-          },
-          { title: '交期', dataIndex: 'dueDate', width: 120, render: (v) => v || '-' },
-        ]}
+        columns={workOrderTableColumns()}
       />
     </div>
   );

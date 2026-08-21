@@ -5,6 +5,8 @@ import * as workOrderService from '../services/workOrderService.js';
 import * as purchaseService from '../services/purchaseService.js';
 import * as kitService from '../services/kitService.js';
 import * as prepListService from '../services/prepListService.js';
+import * as lockService from '../services/lockService.js';
+import * as purchaseRequestService from '../services/purchaseRequestService.js';
 
 const router = Router();
 router.use(authenticate);
@@ -25,9 +27,126 @@ router.get('/stats', (req, res, next) => {
   }
 });
 
+router.get('/prep-lists', (req, res, next) => {
+  try {
+    return ok(res, prepListService.listPrepLists(req.query));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/batch-return', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, workOrderService.batchAddShipments(req.body || {}, req.user?.id), '贴回已登记');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.get('/:id', (req, res, next) => {
   try {
     return ok(res, workOrderService.getWorkOrder(req.params.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/locks', (req, res, next) => {
+  try {
+    return ok(res, lockService.snapshotLockLines(req.params.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/lock-logs', (req, res, next) => {
+  try {
+    return ok(res, lockService.listLockLogs(req.params.id, req.query));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/purchase-requests', (req, res, next) => {
+  try {
+    return ok(res, purchaseRequestService.listByWorkOrder(req.params.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/purchase-request-preview', (req, res, next) => {
+  try {
+    return ok(res, purchaseRequestService.previewForWorkOrder(req.params.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/purchase-requests', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = purchaseRequestService.createForWorkOrder(
+      req.params.id,
+      req.body || {},
+      req.user?.id
+    );
+    return ok(res, data, '已提交采购需求');
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/:id/purchase-progress', (req, res, next) => {
+  try {
+    return ok(res, purchaseService.purchaseProgress(req.params.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/purchase-arrived', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(
+      res,
+      purchaseService.setPurchaseArrived(req.params.id, req.body || {}),
+      '已更新到货确认'
+    );
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/locks', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = lockService.saveLocks(req.params.id, req.body || {}, req.user?.id);
+    return ok(res, data, '锁定已更新');
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/locks/from-stock', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    lockService.lockFromStock(req.params.id, req.user?.id);
+    return ok(res, workOrderService.getWorkOrder(req.params.id), '已从可用库存锁定');
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/locks/adjust', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    lockService.adjustLock(req.params.id, req.body || {}, req.user?.id);
+    return ok(res, workOrderService.getWorkOrder(req.params.id), '锁定已更新');
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.post('/:id/locks/transfer', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    lockService.transferLock(req.params.id, req.body || {}, req.user?.id);
+    return ok(res, workOrderService.getWorkOrder(req.params.id), '已调拨锁定');
   } catch (err) {
     return next(err);
   }
@@ -115,7 +234,7 @@ router.put('/:id/prep-list', authorize('admin', 'warehouse'), (req, res, next) =
 
 router.post('/:id/prep-list/recalc', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
-    return ok(res, prepListService.recalcPrepList(req.params.id), '已按 BOM 重算建议寄送');
+    return ok(res, prepListService.recalcPrepList(req.params.id), '已按 BOM 刷新需求');
   } catch (err) {
     return next(err);
   }
@@ -134,7 +253,7 @@ router.post('/:id/prep-list/confirm-send', authorize('admin', 'warehouse'), (req
     return ok(
       res,
       prepListService.confirmPrepSend(req.params.id, req.body || {}, req.user?.id),
-      '已确认送厂'
+      '已确认寄送并出库'
     );
   } catch (err) {
     return next(err);
@@ -143,7 +262,7 @@ router.post('/:id/prep-list/confirm-send', authorize('admin', 'warehouse'), (req
 
 router.post('/:id/items', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
-    return ok(res, workOrderService.addWorkOrderItem(req.params.id, req.body || {}), '产品组成已添加');
+    return ok(res, workOrderService.addWorkOrderItem(req.params.id, req.body || {}), '单板已添加');
   } catch (err) {
     return next(err);
   }
@@ -217,13 +336,18 @@ router.post('/:id/close', authorize('admin', 'warehouse'), (req, res, next) => {
   }
 });
 
+router.post('/:id/abort', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, workOrderService.abortWorkOrder(req.params.id), '已中止');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.post('/:id/purchase-from-shortage', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
-    return ok(
-      res,
-      purchaseService.createFromShortage(req.params.id, req.body || {}, req.user?.id),
-      '已生成采购单'
-    );
+    purchaseService.createFromShortage();
+    return ok(res, null);
   } catch (err) {
     return next(err);
   }

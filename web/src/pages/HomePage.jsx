@@ -28,7 +28,7 @@ export default function HomePage() {
               </Button>
             }
           >
-            生产看板：未下单 → 生产中 → 已结单
+            未下单 / 生产中 / 已结单 / 已中止。看板看数量，不看出货。
           </Card>
         </Col>
         <Col xs={24} md={8}>

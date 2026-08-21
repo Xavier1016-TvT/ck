@@ -3,6 +3,7 @@ import { ok } from '../utils/response.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { listInventory, listInventoryFilterOptions } from '../services/stockQueryService.js';
 import { convertMaterialStock, listBatchesByMaterial } from '../services/inventoryService.js';
+import * as lockService from '../services/lockService.js';
 import { AppError } from '../utils/AppError.js';
 
 const router = Router();
@@ -33,6 +34,17 @@ router.post('/convert', authorize('admin', 'warehouse'), (req, res, next) => {
       operatorId: req.user.id,
     });
     return ok(res, data, '转换成功');
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** 某物料的锁定明细（预留，非扣账） */
+router.get('/:materialId/locks', (req, res, next) => {
+  try {
+    const materialId = Number(req.params.materialId);
+    if (!materialId) throw new AppError('物料无效', 400);
+    return ok(res, lockService.listLocksByMaterial(materialId));
   } catch (err) {
     return next(err);
   }

@@ -78,7 +78,7 @@ export default function ProductDetailPage() {
         <Title level={3} style={{ margin: 0 }}>
           {product.productCode} · {product.productName}
         </Title>
-        <Text type="secondary">{product.kind === 'project' ? '项目' : '组成'}</Text>
+        <Text type="secondary">{product.kind === 'project' ? '项目' : '单板'}</Text>
       </Space>
 
       <Card size="small" title="产品信息" style={{ marginBottom: 16 }} loading={loading}>
@@ -175,7 +175,7 @@ export default function ProductDetailPage() {
 
       {product.kind === 'project' ? (
         <Card
-          title="组成清单"
+          title="单板清单"
           extra={
             canEdit ? (
               <Button
@@ -188,26 +188,26 @@ export default function ProductDetailPage() {
                         items: (values.items || []).filter((it) => it?.assemblyId),
                       })
                     );
-                    message.success('组成清单已保存');
+                    message.success('单板清单已保存');
                   } catch (e) {
                     message.error(e.message || '保存失败');
                   }
                 }}
               >
-                保存组成
+                保存清单
               </Button>
             ) : null
           }
         >
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-            引用已有组成，不复制 BOM。同一组成可被多个项目使用。
+            引用已有单板，不复制 BOM。同一块单板可被多个项目使用。
           </Text>
           <Alert
             type="info"
             showIcon
             style={{ marginBottom: 12 }}
-            message="这里选的是组成（板），不是 BOM。"
-            description="如果「F405飞翼」「AIO」本身就是要贴片的板，请回产品列表把它的类型改成「组成」，再到 BOM 里绑定。项目不能直接挂 BOM。"
+            message="这里选的是单板，不是 BOM。"
+            description="如果「F405飞翼」「AIO」本身就是要贴片的板，请回产品列表把它的类型改成「单板」，再到 BOM 里绑定。项目不能直接挂 BOM。"
           />
           <Form form={compForm} disabled={!canEdit}>
             <Form.List name="items">
@@ -218,12 +218,12 @@ export default function ProductDetailPage() {
                       <Form.Item
                         {...field}
                         name={[field.name, 'assemblyId']}
-                        rules={[{ required: true, message: '请选择组成' }]}
+                        rules={[{ required: true, message: '请选择单板' }]}
                       >
                         <Select
                           showSearch
                           optionFilterProp="label"
-                          placeholder="组成"
+                          placeholder="单板"
                           style={{ width: 360 }}
                           options={assemblies.map((a) => ({
                             value: a.id,
@@ -243,7 +243,7 @@ export default function ProductDetailPage() {
                   ))}
                   {canEdit ? (
                     <Button type="dashed" onClick={() => add({ qtyPer: 1 })}>
-                      增加组成
+                      增加单板
                     </Button>
                   ) : null}
                 </>
@@ -295,7 +295,7 @@ export default function ProductDetailPage() {
             loading={loading}
             dataSource={boms}
             pagination={false}
-            locale={{ emptyText: '暂无关联 BOM，请在 BOM 资料中导入并绑定本组成' }}
+            locale={{ emptyText: '暂无关联 BOM，请在 BOM 资料中导入并绑定本单板' }}
             columns={[
               { title: 'BOM 名称', dataIndex: 'bomName' },
               { title: '版本', dataIndex: 'version', width: 80 },

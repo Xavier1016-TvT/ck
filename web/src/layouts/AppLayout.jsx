@@ -43,7 +43,9 @@ function resolveSelected(pathname) {
   if (pathname.startsWith('/users')) return '/users';
   if (pathname.startsWith('/products')) return '/products';
   if (pathname.startsWith('/boms')) return '/boms';
+  if (pathname.startsWith('/production/returns')) return '/production/returns';
   if (pathname.startsWith('/production')) return '/production';
+  if (pathname.startsWith('/purchases/suppliers')) return '/purchases/suppliers';
   if (pathname.startsWith('/purchases')) return '/purchases';
   if (pathname.startsWith('/kits')) return '/kits';
   if (pathname.startsWith('/dashboard')) return '/dashboard';
@@ -153,6 +155,12 @@ export default function AppLayout() {
           onClick: () => navigate('/production'),
         },
         {
+          key: '/production/returns',
+          icon: <HourglassOutlined />,
+          label: '批量贴回',
+          onClick: () => navigate('/production/returns'),
+        },
+        {
           key: '/kits',
           icon: <ExportOutlined />,
           label: '配料单',
@@ -161,10 +169,21 @@ export default function AppLayout() {
       ],
     },
     {
-      key: '/purchases',
+      key: 'purchases',
       icon: <ShoppingCartOutlined />,
       label: '采购管理',
-      onClick: () => navigate('/purchases'),
+      children: [
+        {
+          key: '/purchases',
+          label: '采购单',
+          onClick: () => navigate('/purchases'),
+        },
+        {
+          key: '/purchases/suppliers',
+          label: '供应商',
+          onClick: () => navigate('/purchases/suppliers'),
+        },
+      ],
     },
     {
       key: 'stock',
@@ -284,7 +303,7 @@ export default function AppLayout() {
           defaultOpenKeys={
             collapsed
               ? []
-              : ['archive', 'stock', 'production-group', 'pending-stock', 'io-orders', 'adjust-group']
+              : ['archive', 'stock', 'production-group', 'pending-stock', 'io-orders', 'adjust-group', 'purchases']
           }
           items={menuItems}
         />

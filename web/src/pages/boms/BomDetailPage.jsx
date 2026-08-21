@@ -71,7 +71,7 @@ export default function BomDetailPage() {
       </Space>
       <Card size="small" style={{ marginBottom: 16 }}>
         <Text>
-          组成：{bom.productCode || '未绑定'} {bom.productName || ''}　录入：
+          单板：{bom.productCode || '未绑定'} {bom.productName || ''}　录入：
           {bom.createdAt ? String(bom.createdAt).slice(0, 16) : '-'}　源文件：
           {bom.sourceFileName || '-'}
           {bom.sourceFilePath ? (
@@ -109,14 +109,14 @@ export default function BomDetailPage() {
             </Form.Item>
             <Form.Item
               name="productId"
-              label="关联组成"
+              label="关联单板"
               extra="项目不能挂 BOM，下拉里会显示为灰色。"
             >
               <Select
                 allowClear
                 showSearch
                 optionFilterProp="label"
-                placeholder="选择组成"
+                placeholder="选择单板"
                 style={{ width: 360 }}
                 options={productBindOptions(products, { forBom: true })}
               />
@@ -136,14 +136,20 @@ export default function BomDetailPage() {
           { title: '编码', dataIndex: 'materialCode', width: 140 },
           { title: '型号', dataIndex: 'spec', width: 180, ellipsis: true },
           { title: '规格', dataIndex: 'package', width: 140, ellipsis: true },
-          { title: '用量', dataIndex: 'quantity', width: 80 },
+          { title: '用量', dataIndex: 'quantity', width: 80, render: (v, r) => (r.dnp ? '不贴' : v) },
           { title: '位号', dataIndex: 'designator', ellipsis: true },
           {
             title: '匹配',
             dataIndex: 'matchStatus',
             width: 90,
-            render: (v) =>
-              v === 'matched' ? <Tag color="green">已匹配</Tag> : <Tag color="gold">待建档</Tag>,
+            render: (v, r) =>
+              r.dnp ? (
+                <Tag>不贴</Tag>
+              ) : v === 'matched' ? (
+                <Tag color="green">已匹配</Tag>
+              ) : (
+                <Tag color="gold">待建档</Tag>
+              ),
           },
         ]}
       />

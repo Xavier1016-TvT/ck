@@ -310,10 +310,25 @@ export default function InventoryPage() {
       render: (v) => v || '-',
     },
     {
-      title: '当前库存',
+      title: '账面库存',
       dataIndex: 'quantity',
       width: 90,
       render: (v) => <strong>{v}</strong>,
+    },
+    {
+      title: '锁定数量',
+      dataIndex: 'lockedQty',
+      width: 90,
+      render: (v) => Number(v) || 0,
+    },
+    {
+      title: '可用库存',
+      dataIndex: 'availableQty',
+      width: 90,
+      render: (v, r) => {
+        const n = v != null ? Number(v) : Math.max(0, (Number(r.quantity) || 0) - (Number(r.lockedQty) || 0));
+        return n;
+      },
     },
     {
       title: '批次数',
@@ -528,7 +543,7 @@ export default function InventoryPage() {
             库存总览
           </Title>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            只显示当前数量大于 0 的物料。表头可勾选筛分类 / 子分类 / 型号 / 规格 / 库位；点「批次 / 流水」侧栏查看。
+            只显示当前数量大于 0 的物料。账面库存是实物账，锁定是生产单占用参考（不扣账、不限制出库），可用 = 账面 − 未关闭单锁定。表头可勾选筛选。
           </Paragraph>
         </div>
         <Button icon={<UnorderedListOutlined />} onClick={() => navigate('/stock-transactions')}>

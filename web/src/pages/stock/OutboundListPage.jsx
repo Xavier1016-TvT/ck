@@ -378,6 +378,25 @@ export default function OutboundListPage() {
       render: (v) => v || '-',
     },
     {
+      title: '生产单',
+      dataIndex: 'workOrderNo',
+      width: 140,
+      render: (v, row) =>
+        v ? (
+          <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate(`/production/${row.workOrderId}`)}>
+            {v}
+          </Button>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: '备料/补料',
+      dataIndex: 'woIssueKindLabel',
+      width: 100,
+      render: (v) => v || '-',
+    },
+    {
       title: '品牌',
       dataIndex: 'brand',
       width: 100,

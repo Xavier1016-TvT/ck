@@ -24,6 +24,7 @@ import { fetchProducts } from '../../api/products';
 import { packOptionsForSubcategory } from '../../constants/materialCodePack';
 import { productBindOptions } from '../../constants/productKinds';
 import { useAuth } from '../../auth/AuthContext';
+import { isDnpBomLine } from '../../utils/bomDnp';
 
 const { Title, Text } = Typography;
 
@@ -232,11 +233,8 @@ function parseBomItems(rows) {
   return rows
     .map((raw, idx) => {
       const r = normalizeRow(raw);
-      const quantity = parseQuantity(
-        pickLoose(r, ['用量', '数量', 'Qty', 'Quantity', 'quantity', 'Qty.'])
-      );
-      if (!(quantity > 0)) return null;
-
+      const qtyRaw = pickLoose(r, ['用量', '数量', 'Qty', 'Quantity', 'quantity', 'Qty.']);
+      const quantity = parseQuantity(qtyRaw);
       const materialCode = pickLoose(r, [
         '编码',
         '料号',
@@ -249,7 +247,6 @@ function parseBomItems(rows) {
         'ManufacturerPartNumber1',
       ]);
 
-      // 型号（对应物料档案 spec）——不要把「规格」读进来
       const model = pickLoose(r, [
         '型号',
         '规格型号',
@@ -261,26 +258,38 @@ function parseBomItems(rows) {
         'Part',
       ]);
 
-      // 规格（对应物料档案 封装/package）。「规格」用精确列名，避免误吃「规格型号」
       const pkg =
         pick(r, ['规格', '封装', '封装形式', 'Footprint', 'Package', 'package']) ||
         pickLoose(r, ['Footprint', 'Package', '封装形式', '封装']);
 
       const brand = pickLoose(r, ['品牌', '厂家', '制造商', 'Manufacturer', 'brand', '厂商']);
       const designator = pickLoose(r, ['位号', 'Designator', 'designator', 'RefDes']);
+      const remark = pickLoose(r, ['备注', 'remark', 'Note']) || undefined;
+      const fitted = pickLoose(r, ['Fitted', '贴装', '装配', '是否贴装', 'Populate', '装配与否']);
+      const dnp = isDnpBomLine({
+        quantityRaw: qtyRaw,
+        materialCode,
+        spec: model,
+        materialName: model,
+        remark,
+        fitted,
+      });
 
-      if (!materialCode && !model && !pkg) return null;
+      if (!dnp && !(quantity > 0)) return null;
+      if (!materialCode && !model && !pkg && !dnp) return null;
 
       return {
         lineNo: idx + 1,
         materialCode: materialCode || undefined,
-        // 后端匹配字段：spec=型号，package=规格(封装)
         spec: model || undefined,
         package: pkg || undefined,
         brand: brand || undefined,
-        quantity,
+        quantity: dnp ? quantity : quantity,
+        quantityRaw: qtyRaw,
         designator: designator || undefined,
-        remark: pickLoose(r, ['备注', 'remark', 'Note']) || undefined,
+        remark: remark || (dnp ? '不贴' : undefined),
+        fitted: fitted || undefined,
+        dnp,
       };
     })
     .filter(Boolean);
@@ -296,6 +305,7 @@ function fileToBase64(file) {
 }
 
 function statusTag(status) {
+  if (status === 'nc') return <Tag>不贴</Tag>;
   if (status === 'auto') return <Tag color="green">自动匹配</Tag>;
   if (status === 'multiple') return <Tag color="orange">多个候选</Tag>;
   if (status === 'resolved') return <Tag color="blue">已选定</Tag>;
@@ -454,8 +464,11 @@ export default function BomListPage() {
       form.setFieldsValue({
         bomName: form.getFieldValue('bomName') || file.name.replace(/\.[^.]+$/, ''),
       });
+      const ncCount = items.filter((it) => it.dnp).length;
       message.success(
-        `已从第 ${headerRowIndex + 1} 行识别表头，解析 ${items.length} 行，可点击「解析并匹配物料」`
+        `已从第 ${headerRowIndex + 1} 行识别表头，解析 ${items.length} 行${
+          ncCount ? `，其中 ${ncCount} 行不贴(NC)` : ''
+        }，可点击「解析并匹配物料」`
       );
     } catch (e) {
       setFileList([]);
@@ -587,7 +600,9 @@ export default function BomListPage() {
   }
 
   async function confirmSaveBom() {
-    const unresolved = matchLines.filter((l) => !l.selectedMaterialId || !l.selectedMaterialCode);
+    const unresolved = matchLines.filter(
+      (l) => !l.dnp && l.status !== 'nc' && (!l.selectedMaterialId || !l.selectedMaterialCode)
+    );
     if (unresolved.length) {
       message.warning(`还有 ${unresolved.length} 行未选定物料（多个候选请选择，未找到请新建）`);
       return;
@@ -598,16 +613,17 @@ export default function BomListPage() {
     try {
       const items = matchLines.map((l) => ({
         lineNo: l.lineNo,
-        quantity: l.quantity,
+        quantity: l.dnp || l.status === 'nc' ? l.quantity || 1 : l.quantity,
         designator: l.designator,
         remark: l.remark,
-        materialId: l.selectedMaterialId,
-        materialCode: l.selectedMaterialCode,
+        materialId: l.dnp || l.status === 'nc' ? null : l.selectedMaterialId,
+        materialCode: l.dnp || l.status === 'nc' ? 'NC' : l.selectedMaterialCode,
         bomName: l.bomName,
         bomSpec: l.bomSpec,
         bomBrand: l.bomBrand,
         bomPackage: l.bomPackage,
-        saveAlias: true,
+        saveAlias: !(l.dnp || l.status === 'nc'),
+        dnp: !!(l.dnp || l.status === 'nc'),
       }));
       const payload = {
         bomName: meta.bomName,
@@ -638,7 +654,9 @@ export default function BomListPage() {
     }
   }
 
-  const pendingCount = matchLines.filter((l) => !l.selectedMaterialId).length;
+  const pendingCount = matchLines.filter(
+    (l) => !l.dnp && l.status !== 'nc' && !l.selectedMaterialId
+  ).length;
 
   return (
     <div>
@@ -803,14 +821,14 @@ export default function BomListPage() {
           </Form.Item>
           <Form.Item
             name="productId"
-            label="关联组成（可选）"
-            extra="只能选「组成」。若下拉里是灰的，说明该档案建的是项目，请先到产品档案改成组成。"
+            label="关联单板（可选）"
+            extra="只能选「单板」。若下拉里是灰的，说明该档案建的是项目，请先到产品档案改成单板。"
           >
             <Select
               allowClear
               showSearch
               optionFilterProp="label"
-              placeholder="选择组成"
+              placeholder="选择单板"
               options={productBindOptions(products, { forBom: true })}
             />
           </Form.Item>
@@ -876,8 +894,9 @@ export default function BomListPage() {
             <Tag color="green">自动匹配 {matchSummary.auto}</Tag>
             <Tag color="orange">多个候选 {matchSummary.multiple}</Tag>
             <Tag color="red">未找到 {matchSummary.notFound}</Tag>
+            {matchSummary.nc ? <Tag>不贴 {matchSummary.nc}</Tag> : null}
             <Text type="secondary">
-              以编码 / 型号 / 规格对料；可搜索物料库手动选定，或新建编码。
+              以编码 / 型号 / 规格对料；NC / 不贴不算需求。可搜索物料库手动选定，或新建编码。
             </Text>
           </Space>
         ) : null}
@@ -909,7 +928,7 @@ export default function BomListPage() {
               ellipsis: true,
               render: (v) => v || '-',
             },
-            { title: '用量', dataIndex: 'quantity', width: 70 },
+            { title: '用量', dataIndex: 'quantity', width: 80, render: (v, r) => (r.dnp || r.status === 'nc' ? '不贴' : v) },
             {
               title: '位号',
               dataIndex: 'designator',
@@ -959,6 +978,9 @@ export default function BomListPage() {
               width: 220,
               fixed: 'right',
               render: (_, r) => {
+                if (r.dnp || r.status === 'nc') {
+                  return <Text type="secondary">不贴，不备料</Text>;
+                }
                 const selected = Boolean(r.selectedMaterialId);
                 const showCandidates =
                   !selected &&

@@ -4,12 +4,14 @@ export const COCKPIT_STATUS = {
   draft: 'draft',
   in_production: 'in_production',
   closed: 'closed',
+  aborted: 'aborted',
 };
 
 export const COCKPIT_STATUS_LABEL = {
   draft: '未下单',
   in_production: '生产中',
   closed: '已结单',
+  aborted: '已中止',
 };
 
 export const COCKPIT_STATUS_ALIAS = {
@@ -101,10 +103,11 @@ export function prepStatusFromReady(materialReady) {
   return 'wait_prep';
 }
 
-/** 一级状态：未下单 / 生产中 / 已结单。旧 awaiting_ship 并入生产中。 */
+/** 一级状态：未下单 / 生产中 / 已结单 / 已中止。旧 awaiting_ship 并入生产中。 */
 export function cockpitStatusExpr() {
   return `CASE
     WHEN wo.status = 'closed' OR IFNULL(wo.flow_status, '') = 'closed' THEN 'closed'
+    WHEN IFNULL(wo.flow_status, '') = 'aborted' THEN 'aborted'
     WHEN IFNULL(wo.flow_status, '') IN ('in_production', 'awaiting_ship') THEN 'in_production'
     WHEN IFNULL(wo.flow_status, '') = 'draft' THEN 'draft'
     WHEN wo.status IN ('preparing', 'in_production', 'partial_shipped') THEN 'in_production'
@@ -132,6 +135,7 @@ export function orderSelectFields() {
           b.bom_name, b.version AS bom_version,
           IFNULL(wr.returned_qty, 0) AS returned_qty,
           IFNULL(wd.shipped_qty, 0) AS shipped_qty,
+          IFNULL(wm.prep_done, 0) AS milestone_prep_done,
           ${cockpitStatusExpr()} AS cockpit_status,
           ${subStageExpr()} AS sub_stage`;
 }
@@ -140,7 +144,6 @@ export const QTY_JOINS = `
 LEFT JOIN (
   SELECT work_order_id, IFNULL(SUM(quantity), 0) AS returned_qty
   FROM work_order_shipments
-  WHERE work_order_item_id IS NULL
   GROUP BY work_order_id
 ) wr ON wr.work_order_id = wo.id
 LEFT JOIN (

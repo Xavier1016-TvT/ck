@@ -25,15 +25,10 @@ import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Text } = Typography;
 
-function batchSelectLabel(b) {
-  const parts = [];
-  if (b.inboundRemark) parts.push(b.inboundRemark);
-  if (b.inboundSupplier) parts.push(b.inboundSupplier);
-  if (b.inboundBrand) parts.push(b.inboundBrand);
-  if (b.inboundExpressNo) parts.push(`快递:${b.inboundExpressNo}`);
-  if (parts.length) return parts.join(' / ');
-  // 没有录入备注时，只显示批次识别信息，不用「盘点/采购入」等类型冒充备注
-  return [b.lotNo, b.inboundDate].filter(Boolean).join(' · ') || `批次#${b.id}`;
+function hasUsefulRemark(v) {
+  if (v == null) return false;
+  const s = String(v).trim();
+  return s !== '' && s !== '0';
 }
 
 function emptyRow(key = Date.now()) {
@@ -64,6 +59,7 @@ export default function OutboundEditPage() {
   const [saving, setSaving] = useState(false);
   const [readonly, setReadonly] = useState(false);
   const [orderNo, setOrderNo] = useState('');
+  const [workOrderLink, setWorkOrderLink] = useState(null);
   const [batchAllocRows, setBatchAllocRows] = useState([]);
 
   async function loadBatchOptions(materialId) {
@@ -71,11 +67,13 @@ export default function OutboundEditPage() {
     try {
       const data = await fetchMaterialBatches(materialId);
       const list = data.list || [];
-      const options = list.map((b) => ({
-        value: b.id,
-        label: batchSelectLabel(b),
-        inboundRemark: b.inboundRemark || '',
-      }));
+      const options = list
+        .filter((b) => hasUsefulRemark(b.inboundRemark))
+        .map((b) => ({
+          value: b.id,
+          label: String(b.inboundRemark).trim(),
+          inboundRemark: String(b.inboundRemark).trim(),
+        }));
       const currentQty = list.reduce((sum, b) => sum + Number(b.remainingQty || 0), 0);
       return { options, currentQty };
     } catch {
@@ -115,6 +113,15 @@ export default function OutboundEditPage() {
           warehouseRemark: data.warehouseRemark,
         });
         setOrderNo(data.orderNo);
+        setWorkOrderLink(
+          data.workOrderId
+            ? {
+                id: data.workOrderId,
+                orderNo: data.workOrderNo,
+                kindLabel: data.woIssueKindLabel,
+              }
+            : null
+        );
         setReadonly(data.status !== 'draft' || !canEdit);
         const mapped = await Promise.all(
           (data.items || []).map(async (it, idx) => {
@@ -328,8 +335,9 @@ export default function OutboundEditPage() {
       dataIndex: 'batchId',
       width: 320,
       render: (v, row, index) => {
-        const selected =
-          row.batchOptions?.find((o) => o.value === v)?.label || row.remark || '';
+        const selected = hasUsefulRemark(row.remark)
+          ? String(row.remark).trim()
+          : row.batchOptions?.find((o) => o.value === v)?.inboundRemark || '';
         if (readonly) {
           return selected ? (
             <Text copyable style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
@@ -345,7 +353,7 @@ export default function OutboundEditPage() {
               allowClear
               showSearch
               optionFilterProp="label"
-              placeholder="可选：按入库备注选择"
+              placeholder="可选：该物料入库备注，无备注批次不列出"
               style={{ width: '100%' }}
               popupMatchSelectWidth={false}
               listHeight={360}
@@ -368,10 +376,10 @@ export default function OutboundEditPage() {
               onChange={(val, option) =>
                 patchRow(index, {
                   batchId: val,
-                  remark: option?.inboundRemark || option?.label || '',
+                  remark: hasUsefulRemark(option?.inboundRemark) ? option.inboundRemark : '',
                 })
               }
-              notFoundContent={row.materialId ? '该物料暂无入库备注/批次' : '请先选物料'}
+              notFoundContent={row.materialId ? '该物料没有带备注的批次，请手填或不选' : '请先选物料'}
             />
             {selected ? (
               <Text
@@ -411,6 +419,7 @@ export default function OutboundEditPage() {
       <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
         <Title level={3} style={{ margin: 0 }}>
           {isNew ? '新建出库单' : readonly ? '出库单详情' : '编辑出库单'}
+          {orderNo ? `　${orderNo}` : ''}
         </Title>
         <Space>
           <Button onClick={() => navigate('/outbounds')}>返回</Button>
@@ -450,10 +459,20 @@ export default function OutboundEditPage() {
           <Input style={{ width: 220 }} />
         </Form.Item>
       </Form>
-
-      <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
-        「备注」可选：按该物料入库时的备注/供应商/快递选择对应库存；不选则 FIFO 自动扣。
-      </Text>
+      {workOrderLink ? (
+        <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+          关联生产单{' '}
+          <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate(`/production/${workOrderLink.id}`)}>
+            {workOrderLink.orderNo || workOrderLink.id}
+          </Button>
+          {workOrderLink.kindLabel ? `　${workOrderLink.kindLabel}` : ''}
+          。生产领料请从备料表确认寄送/补料，不要在这里重复录入。
+        </Text>
+      ) : (
+        <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+          「备注」可选：只列出该物料入库时填过的备注；没填备注或备注为 0 的批次不出现。不选则先进先出。生产寄送请走备料表确认，会自动出库。
+        </Text>
+      )}
 
       <Table
         rowKey="key"

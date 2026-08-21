@@ -1,5 +1,6 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
+import { isDnpBomLine } from '../constants/bomDnp.js';
 
 function normText(s) {
   return String(s || '')
@@ -170,9 +171,20 @@ function matchOneLine(raw, allMats, idx) {
   const bomBrand = raw.brand != null ? String(raw.brand).trim() : '';
   const bomPackage = raw.package != null ? String(raw.package).trim() : '';
   const materialCodeIn = raw.materialCode != null ? String(raw.materialCode).trim() : '';
+  const quantityRaw = raw.quantityRaw ?? raw.qtyRaw ?? raw.quantity;
   const quantity = Number(raw.quantity);
   const designator = raw.designator != null ? String(raw.designator).trim() : '';
   const remark = raw.remark != null ? String(raw.remark).trim() : '';
+  const dnp = isDnpBomLine({
+    ...raw,
+    quantityRaw,
+    spec: bomSpec,
+    bomSpec,
+    materialName: bomName,
+    bomName,
+    materialCode: materialCodeIn,
+    remark,
+  });
 
   const base = {
     lineNo,
@@ -181,10 +193,22 @@ function matchOneLine(raw, allMats, idx) {
     bomBrand: bomBrand || null,
     bomPackage: bomPackage || null,
     materialCodeIn: materialCodeIn || null,
-    quantity: Number.isFinite(quantity) ? quantity : null,
+    quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : dnp ? 0 : null,
     designator: designator || null,
     remark: remark || null,
+    dnp,
   };
+
+  if (dnp) {
+    return {
+      ...base,
+      status: 'nc',
+      matchReason: '不贴（NC）',
+      candidates: [],
+      selectedMaterialId: null,
+      selectedMaterialCode: null,
+    };
+  }
 
   if (!Number.isFinite(quantity) || quantity <= 0) {
     return {
@@ -300,6 +324,7 @@ export function previewBomMatch(body = {}) {
     auto: lines.filter((l) => l.status === 'auto').length,
     multiple: lines.filter((l) => l.status === 'multiple').length,
     notFound: lines.filter((l) => l.status === 'not_found').length,
+    nc: lines.filter((l) => l.status === 'nc' || l.dnp).length,
   };
   return { lines, summary };
 }
@@ -373,6 +398,20 @@ export function finalizeMatchedItems(rawItems) {
   }
   const db = getDb();
   return rawItems.map((it, idx) => {
+    const dnp = isDnpBomLine(it) || it.status === 'nc';
+    if (dnp) {
+      return {
+        lineNo: Number(it.lineNo) || idx + 1,
+        materialId: null,
+        materialCode: 'NC',
+        quantity: Number(it.quantity) > 0 ? Number(it.quantity) : 1,
+        designator: it.designator ? String(it.designator).trim() : null,
+        remark: it.remark ? String(it.remark).trim() : '不贴',
+        matchStatus: 'matched',
+        dnp: 1,
+        saveAlias: false,
+      };
+    }
     const quantity = Number(it.quantity);
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new AppError(`第 ${idx + 1} 行用量必须大于 0`, 400);
@@ -417,6 +456,7 @@ export function finalizeMatchedItems(rawItems) {
       bomSpec: it.bomSpec || it.spec || null,
       bomBrand: it.bomBrand || it.brand || null,
       bomPackage: it.bomPackage || it.package || null,
+      dnp: 0,
     };
   });
 }

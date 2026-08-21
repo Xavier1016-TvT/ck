@@ -176,6 +176,13 @@ export function listInventory(query = {}) {
       `SELECT m.id AS material_id, m.material_code, m.material_name, m.spec, m.package,
               m.category, m.subcategory, m.func_type, m.unit, m.min_stock,
               i.quantity AS quantity, i.updated_at AS stock_updated_at,
+              IFNULL((
+                SELECT SUM(l.qty) FROM wo_stock_locks l
+                JOIN work_orders wo ON wo.id = l.work_order_id
+                WHERE l.material_id = m.id
+                  AND wo.status != 'closed'
+                  AND IFNULL(wo.flow_status, '') NOT IN ('closed', 'aborted')
+              ), 0) AS locked_qty,
               (SELECT COUNT(*) FROM inventory_batches b
                 WHERE b.material_id = m.id AND b.remaining_qty > 0) AS open_batch_count,
               ${LOCATION_EXPR} AS location_remark
@@ -201,6 +208,9 @@ export function listInventory(query = {}) {
       unit: r.unit,
       minStock: r.min_stock,
       quantity: r.quantity,
+      bookQty: r.quantity,
+      lockedQty: Number(r.locked_qty) || 0,
+      availableQty: Math.max(0, (Number(r.quantity) || 0) - (Number(r.locked_qty) || 0)),
       openBatchCount: r.open_batch_count,
       locationRemark: r.location_remark || null,
       stockUpdatedAt: r.stock_updated_at,

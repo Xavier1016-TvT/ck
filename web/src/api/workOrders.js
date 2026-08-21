@@ -12,6 +12,14 @@ export function fetchWorkOrderStats() {
   return request('/api/work-orders/stats');
 }
 
+export function fetchPrepLists(params = {}) {
+  const q = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') q.set(k, v);
+  });
+  return request(`/api/work-orders/prep-lists?${q}`);
+}
+
 export function fetchWorkOrder(id) {
   return request(`/api/work-orders/${id}`);
 }
@@ -92,8 +100,71 @@ export function closeWorkOrder(id, body) {
   });
 }
 
-export function purchaseFromShortage(id, body) {
-  return request(`/api/work-orders/${id}/purchase-from-shortage`, {
+export function abortWorkOrder(id) {
+  return request(`/api/work-orders/${id}/abort`, { method: 'POST', body: '{}' });
+}
+
+export function batchAddShipments(body) {
+  return request('/api/work-orders/batch-return', {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function purchaseFromShortage() {
+  throw new Error('请在备料页提交采购需求');
+}
+
+export function saveWorkOrderLocks(id, body) {
+  return request(`/api/work-orders/${id}/locks`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function fetchPurchaseRequestPreview(id) {
+  return request(`/api/work-orders/${id}/purchase-request-preview`);
+}
+
+export function submitPurchaseRequest(id, body) {
+  return request(`/api/work-orders/${id}/purchase-requests`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function fetchWorkOrderPurchaseRequests(id) {
+  return request(`/api/work-orders/${id}/purchase-requests`);
+}
+
+export function adjustWorkOrderLock(id, body) {
+  return request(`/api/work-orders/${id}/locks/adjust`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function transferWorkOrderLock(id, body) {
+  return request(`/api/work-orders/${id}/locks/transfer`, {
+    method: 'POST',
+    body: JSON.stringify(body || {}),
+  });
+}
+
+export function fetchLockLogs(id, params = {}) {
+  const q = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') q.set(k, v);
+  });
+  return request(`/api/work-orders/${id}/lock-logs?${q}`);
+}
+
+export function fetchPurchaseProgress(id) {
+  return request(`/api/work-orders/${id}/purchase-progress`);
+}
+
+export function setPurchaseArrived(id, body) {
+  return request(`/api/work-orders/${id}/purchase-arrived`, {
     method: 'POST',
     body: JSON.stringify(body || {}),
   });

@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS outbound_orders (
   ref_inbound_order_id INTEGER,  -- 冲减关联的原入库单
   ref_outbound_order_id INTEGER, -- 补录关联的原出库单
   correction_type TEXT CHECK (correction_type IN ('add', 'cut')),
+  work_order_id INTEGER, -- 关联生产单；无外键（生产单表在后面建）
+  wo_issue_kind TEXT CHECK (wo_issue_kind IS NULL OR wo_issue_kind IN ('first_kit', 'replenish')),
   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'confirmed', 'cancelled')),
   operator_id INTEGER,
   confirmed_at TEXT,
@@ -354,6 +356,7 @@ CREATE TABLE IF NOT EXISTS bom_items (
   designator TEXT,
   remark TEXT,
   match_status TEXT NOT NULL DEFAULT 'matched' CHECK (match_status IN ('matched', 'unmatched')),
+  dnp INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (bom_id) REFERENCES boms(id) ON DELETE CASCADE,
   FOREIGN KEY (material_id) REFERENCES materials(id)
 );
@@ -610,8 +613,12 @@ CREATE TABLE IF NOT EXISTS work_order_prep_items (
   plan_qty REAL NOT NULL DEFAULT 0 CHECK (plan_qty >= 0),
   plan_qty_manual INTEGER NOT NULL DEFAULT 0 CHECK (plan_qty_manual IN (0, 1)),
   actual_qty REAL CHECK (actual_qty IS NULL OR actual_qty >= 0),
+  brand TEXT,
   remark TEXT,
   pick_checked INTEGER NOT NULL DEFAULT 0 CHECK (pick_checked IN (0, 1)),
+  kit_checked INTEGER NOT NULL DEFAULT 0 CHECK (kit_checked IN (0, 1)),
+  stock_checked INTEGER NOT NULL DEFAULT 0 CHECK (stock_checked IN (0, 1)),
+  batch_id INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   FOREIGN KEY (prep_list_id) REFERENCES work_order_prep_lists(id) ON DELETE CASCADE
@@ -636,11 +643,14 @@ CREATE TABLE IF NOT EXISTS work_order_factory_sends (
   prep_list_id INTEGER,
   send_date TEXT NOT NULL,
   smt_factory TEXT,
+  express_no TEXT,
   remark TEXT,
+  outbound_order_id INTEGER,
   created_by INTEGER,
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   FOREIGN KEY (work_order_id) REFERENCES work_orders(id) ON DELETE CASCADE,
   FOREIGN KEY (prep_list_id) REFERENCES work_order_prep_lists(id) ON DELETE SET NULL,
+  FOREIGN KEY (outbound_order_id) REFERENCES outbound_orders(id),
   FOREIGN KEY (created_by) REFERENCES users(id)
 );
 CREATE INDEX IF NOT EXISTS idx_wo_factory_sends_wo ON work_order_factory_sends(work_order_id);
@@ -659,6 +669,7 @@ CREATE TABLE IF NOT EXISTS work_order_factory_send_items (
   suggested_qty REAL NOT NULL DEFAULT 0,
   plan_qty REAL NOT NULL DEFAULT 0,
   actual_qty REAL NOT NULL DEFAULT 0,
+  brand TEXT,
   remark TEXT,
   FOREIGN KEY (send_id) REFERENCES work_order_factory_sends(id) ON DELETE CASCADE
 );
@@ -673,3 +684,119 @@ CREATE TABLE IF NOT EXISTS work_order_factory_send_item_sources (
   FOREIGN KEY (send_item_id) REFERENCES work_order_factory_send_items(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_wo_factory_send_item_sources_item ON work_order_factory_send_item_sources(send_item_id);
+
+CREATE TABLE IF NOT EXISTS suppliers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
+  remark TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+-- 锁定=库存占用参考，不扣账面，也不限制出库。账面库存仍在 inventory.quantity。
+CREATE TABLE IF NOT EXISTS wo_stock_locks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  material_id INTEGER NOT NULL,
+  qty REAL NOT NULL DEFAULT 0 CHECK (qty >= 0),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  UNIQUE (work_order_id, material_id),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id),
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_locks_wo ON wo_stock_locks(work_order_id);
+CREATE INDEX IF NOT EXISTS idx_wo_locks_mat ON wo_stock_locks(material_id);
+
+CREATE TABLE IF NOT EXISTS wo_stock_lock_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  work_order_id INTEGER NOT NULL,
+  material_id INTEGER NOT NULL,
+  qty REAL NOT NULL CHECK (qty > 0),
+  action TEXT NOT NULL,
+  related_work_order_id INTEGER,
+  ref_type TEXT,
+  ref_id INTEGER,
+  reason TEXT,
+  operator_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id),
+  FOREIGN KEY (material_id) REFERENCES materials(id),
+  FOREIGN KEY (related_work_order_id) REFERENCES work_orders(id),
+  FOREIGN KEY (operator_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_wo_lock_logs_wo ON wo_stock_lock_logs(work_order_id);
+CREATE INDEX IF NOT EXISTS idx_wo_lock_logs_mat ON wo_stock_lock_logs(material_id);
+
+CREATE TABLE IF NOT EXISTS purchase_receipts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  purchase_order_id INTEGER NOT NULL,
+  receipt_no TEXT NOT NULL UNIQUE,
+  delivery_note_no TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  inbound_order_id INTEGER,
+  file_path TEXT,
+  ocr_status TEXT,
+  ocr_payload TEXT,
+  remark TEXT,
+  operator_id INTEGER,
+  confirmed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id),
+  FOREIGN KEY (inbound_order_id) REFERENCES inbound_orders(id),
+  FOREIGN KEY (operator_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_po_receipts_po ON purchase_receipts(purchase_order_id);
+
+CREATE TABLE IF NOT EXISTS purchase_receipt_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  receipt_id INTEGER NOT NULL,
+  purchase_item_id INTEGER NOT NULL,
+  material_id INTEGER NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  brand TEXT,
+  remark TEXT,
+  FOREIGN KEY (receipt_id) REFERENCES purchase_receipts(id) ON DELETE CASCADE,
+  FOREIGN KEY (purchase_item_id) REFERENCES purchase_items(id),
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_po_receipt_items_receipt ON purchase_receipt_items(receipt_id);
+
+-- 采购需求：备料提交「缺什么」，不是正式采购单
+CREATE TABLE IF NOT EXISTS purchase_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_no TEXT NOT NULL UNIQUE,
+  work_order_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  remark TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id),
+  FOREIGN KEY (created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_requests_wo ON purchase_requests(work_order_id);
+
+CREATE TABLE IF NOT EXISTS purchase_request_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  request_id INTEGER NOT NULL,
+  material_id INTEGER NOT NULL,
+  bom_qty REAL NOT NULL DEFAULT 0,
+  suggested_qty REAL NOT NULL DEFAULT 0,
+  qty REAL NOT NULL CHECK (qty > 0),
+  remark TEXT,
+  FOREIGN KEY (request_id) REFERENCES purchase_requests(id) ON DELETE CASCADE,
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_request_items_req ON purchase_request_items(request_id);
+
+CREATE TABLE IF NOT EXISTS wo_purchase_arrived (
+  work_order_id INTEGER NOT NULL,
+  material_id INTEGER NOT NULL,
+  arrived INTEGER NOT NULL DEFAULT 0 CHECK (arrived IN (0, 1)),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  PRIMARY KEY (work_order_id, material_id),
+  FOREIGN KEY (work_order_id) REFERENCES work_orders(id),
+  FOREIGN KEY (material_id) REFERENCES materials(id)
+);

@@ -10,6 +10,23 @@ import {
 
 const TYPE_LABEL = { purchase: '采购入', return: '退料入', other: '其他入' };
 
+function runTx(db, inTransaction, fn) {
+  if (inTransaction) return fn();
+  db.exec('BEGIN');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
 function mapOrder(row, items = [], extras = {}) {
   if (!row) return null;
   const mappedItems = items.map((it) => ({
@@ -41,6 +58,8 @@ function mapOrder(row, items = [], extras = {}) {
     inboundTypeLabel: TYPE_LABEL[row.inbound_type] || row.inbound_type,
     supplierName: supplierFromItems || row.supplier_name || null,
     warehouseRemark: row.warehouse_remark,
+    purchaseOrderId: row.purchase_order_id ?? null,
+    purchaseReceiptId: row.purchase_receipt_id ?? null,
     refInboundOrderId: row.ref_inbound_order_id ?? null,
     refInboundOrderNo: row.ref_inbound_order_no ?? null,
     refOutboundOrderId: row.ref_outbound_order_id ?? null,
@@ -243,7 +262,7 @@ export function getInbound(id) {
   });
 }
 
-export function createInbound(body, operatorId) {
+export function createInbound(body, operatorId, { inTransaction } = {}) {
   const inboundType = body.inboundType || 'purchase';
   if (!['purchase', 'return', 'other'].includes(inboundType)) {
     throw new AppError('入库类型无效', 400);
@@ -252,8 +271,7 @@ export function createInbound(body, operatorId) {
   const db = getDb();
   const correctionRef = validateInboundCorrectionRef(db, body);
 
-  db.exec('BEGIN');
-  try {
+  return runTx(db, inTransaction, () => {
     const orderNo = nextBizNo('IN', 'IN', 3);
     const result = db
       .prepare(
@@ -293,12 +311,17 @@ export function createInbound(body, operatorId) {
         it.remark
       );
     }
-    db.exec('COMMIT');
+    if (body.purchaseOrderId || body.purchaseReceiptId) {
+      db.prepare(
+        `UPDATE inbound_orders SET purchase_order_id = ?, purchase_receipt_id = ? WHERE id = ?`
+      ).run(
+        body.purchaseOrderId ? Number(body.purchaseOrderId) : null,
+        body.purchaseReceiptId ? Number(body.purchaseReceiptId) : null,
+        orderId
+      );
+    }
     return getInbound(orderId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 export function updateInbound(id, body) {
@@ -355,10 +378,9 @@ export function updateInbound(id, body) {
   }
 }
 
-export function confirmInbound(id, operatorId) {
+export function confirmInbound(id, operatorId, { inTransaction } = {}) {
   const db = getDb();
-  db.exec('BEGIN');
-  try {
+  return runTx(db, inTransaction, () => {
     const order = db.prepare('SELECT * FROM inbound_orders WHERE id = ?').get(Number(id));
     if (!order) throw new AppError('入库单不存在', 404);
     if (order.status !== 'draft') throw new AppError('单据已确认或不可确认', 400);
@@ -389,12 +411,8 @@ export function confirmInbound(id, operatorId) {
        WHERE id = ?`
     ).run(operatorId || null, Number(id));
 
-    db.exec('COMMIT');
     return getInbound(id);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 export function deleteInbound(id) {

@@ -67,7 +67,7 @@ router.put('/:id', authorize('admin', 'warehouse'), (req, res, next) => {
 
 router.put('/:id/components', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
-    return ok(res, productService.setProductComponents(req.params.id, req.body || {}), '组成清单已保存');
+    return ok(res, productService.setProductComponents(req.params.id, req.body || {}), '单板清单已保存');
   } catch (err) {
     return next(err);
   }

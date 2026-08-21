@@ -1,7 +1,11 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { PRODUCT_KIND } from '../constants/products.js';
+import { nextWorkOrderNo } from './sequenceService.js';
 import * as inboundService from './inboundService.js';
+import * as outboundService from './outboundService.js';
+import * as lockService from './lockService.js';
+import { isDnpSnapshotRow } from '../constants/bomDnp.js';
 import {
   COCKPIT_STATUS_LABEL,
   ITEM_STATUS_LABEL,
@@ -10,7 +14,6 @@ import {
   QTY_JOINS,
   SMT_FACTORIES,
   SUB_STAGE_LABEL,
-  SUB_STAGE_ORDER,
   cockpitStatusExpr,
   itemStatus,
   normalizeCockpitStatus,
@@ -26,7 +29,7 @@ function parseSmtFactory(value) {
   const v = value == null ? '' : String(value).trim();
   if (!v) return null;
   if (!SMT_FACTORIES.includes(v)) {
-    throw new AppError('贴片厂请选择：重庆基地 / 睿思凯 / 浙江立为', 400);
+    throw new AppError('外协厂请选择：重庆基地 / 睿思凯 / 浙江立为', 400);
   }
   return v;
 }
@@ -48,13 +51,16 @@ function qtyProgress(row) {
   const cockpitStatus = row.cockpit_status || 'draft';
   const subStage = row.sub_stage || null;
   const prepStatus = prepStatusFromReady(row.material_ready);
+  const prepReady = row.material_ready === '料齐';
+  const pendingReturnQty = Math.max(0, planQty - returnedQty);
   return {
     planQty,
     returnedQty,
     shippedQty,
     sentQty,
     prepQty,
-    pendingReturnQty: Math.max(0, planQty - returnedQty),
+    pendingReturnQty,
+    abortQty: cockpitStatus === 'aborted' ? pendingReturnQty : 0,
     pendingShipQty: Math.max(0, returnedQty - shippedQty),
     returnRate: planQty > 0 ? returnedQty / planQty : 0,
     shipRate: returnedQty > 0 ? shippedQty / returnedQty : 0,
@@ -62,6 +68,9 @@ function qtyProgress(row) {
     overShipped: shippedQty > returnedQty,
     prepStatus,
     prepStatusLabel: PREP_STATUS_LABEL[prepStatus] || prepStatus,
+    prepSituation: prepReady ? 'ready' : 'preparing',
+    prepSituationLabel: prepReady ? '齐料' : '备料中',
+    reachedPlanReturn: planQty > 0 && returnedQty >= planQty,
     cockpitStatus,
     cockpitStatusLabel: COCKPIT_STATUS_LABEL[cockpitStatus] || cockpitStatus,
     subStage,
@@ -135,6 +144,49 @@ function loadItems(workOrderId, orderMaterialReady) {
     });
 }
 
+function mapItemRow(it) {
+  const returnedQty = Number(it.returned_from_ship) || Number(it.returned_qty) || 0;
+  return {
+    id: it.id,
+    workOrderId: Number(it.work_order_id),
+    name: it.assembly_name || it.name,
+    planQty: Number(it.plan_qty),
+    returnedQty,
+    pendingReturnQty: Math.max(0, Number(it.plan_qty) - returnedQty),
+    assemblyId: it.assembly_id || null,
+    assemblyCode: it.assembly_code || null,
+  };
+}
+
+function loadItemsMap(workOrderIds) {
+  const ids = [...new Set((workOrderIds || []).map(Number).filter(Boolean))];
+  if (!ids.length) return {};
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = getDb()
+    .prepare(
+      `SELECT i.*, IFNULL(rs.qty, 0) AS returned_from_ship,
+              a.product_code AS assembly_code, a.product_name AS assembly_name
+       FROM work_order_items i
+       LEFT JOIN products a ON a.id = i.assembly_id
+       LEFT JOIN (
+         SELECT work_order_item_id, IFNULL(SUM(quantity), 0) AS qty
+         FROM work_order_shipments
+         WHERE work_order_id IN (${placeholders}) AND work_order_item_id IS NOT NULL
+         GROUP BY work_order_item_id
+       ) rs ON rs.work_order_item_id = i.id
+       WHERE i.work_order_id IN (${placeholders})
+       ORDER BY i.work_order_id ASC, i.sort_no ASC, i.id ASC`
+    )
+    .all(...ids, ...ids);
+  const map = {};
+  for (const it of rows) {
+    const woId = Number(it.work_order_id);
+    if (!map[woId]) map[woId] = [];
+    map[woId].push(mapItemRow(it));
+  }
+  return map;
+}
+
 function loadDeliveries(workOrderId) {
   return getDb()
     .prepare(
@@ -187,12 +239,13 @@ function buildActions(row, items = [], extra = {}) {
   const lineCount = Number(extra.lineCount) || 0;
   return {
     canStart: flow === 'draft',
-    canAddItem: flow !== 'closed',
-    canConfirmPrep: flow !== 'closed' && !prepDone && lineCount > 0 && shortageCount === 0,
+    canAddItem: flow === 'draft' || flow === 'in_production',
+    canConfirmPrep: flow !== 'closed' && flow !== 'aborted' && !prepDone && lineCount > 0 && shortageCount === 0,
     canSendFactory: flow === 'in_production' && prepDone && !sent,
     canReturn: flow === 'in_production' && (pendingReturn > 0 || itemPending),
     canDeliver: flow === 'in_production' && pendingShip > 0,
-    canClose: flow === 'in_production' && isReturnedEnough(plan, returned) && shipped >= plan,
+    canClose: flow === 'in_production' && isReturnedEnough(plan, returned),
+    canAbort: flow === 'draft' || flow === 'in_production',
   };
 }
 
@@ -205,7 +258,9 @@ function loadPrepListSummary(workOrderId) {
   const agg = db
     .prepare(
       `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN pick_checked=1 THEN 1 ELSE 0 END) AS checked
+              SUM(CASE WHEN IFNULL(kit_checked, pick_checked)=1 THEN 1 ELSE 0 END) AS kit_checked,
+              SUM(CASE WHEN IFNULL(stock_checked, 0)=1 THEN 1 ELSE 0 END) AS stock_checked,
+              SUM(CASE WHEN IFNULL(kit_checked, pick_checked)=0 AND IFNULL(stock_checked, 0)=0 THEN 1 ELSE 0 END) AS skipped
        FROM work_order_prep_items WHERE prep_list_id = ?`
     )
     .get(list.id);
@@ -215,7 +270,10 @@ function loadPrepListSummary(workOrderId) {
     status: list.status,
     statusLabel: labels[list.status] || list.status,
     total: Number(agg?.total) || 0,
-    checkedCount: Number(agg?.checked) || 0,
+    kitCheckedCount: Number(agg?.kit_checked) || 0,
+    stockCheckedCount: Number(agg?.stock_checked) || 0,
+    skipCount: Number(agg?.skipped) || 0,
+    checkedCount: Number(agg?.kit_checked) || 0,
     confirmedAt: list.confirmed_at || null,
     needReconfirm: !!list.need_reconfirm,
   };
@@ -235,6 +293,7 @@ function mapFactorySendItem(row) {
     suggestedQty: Number(row.suggested_qty) || 0,
     planQty: Number(row.plan_qty) || 0,
     actualQty: Number(row.actual_qty) || 0,
+    brand: row.brand || null,
     remark: row.remark || null,
   };
 }
@@ -247,9 +306,10 @@ function loadFactorySends(workOrderId) {
   if (!exists) return [];
   const headers = db
     .prepare(
-      `SELECT s.*, u.display_name AS created_by_name
+      `SELECT s.*, u.display_name AS created_by_name, o.order_no AS outbound_order_no, o.wo_issue_kind
        FROM work_order_factory_sends s
        LEFT JOIN users u ON u.id = s.created_by
+       LEFT JOIN outbound_orders o ON o.id = s.outbound_order_id
        WHERE s.work_order_id = ?
        ORDER BY s.send_date ASC, s.id ASC`
     )
@@ -261,9 +321,16 @@ function loadFactorySends(workOrderId) {
     id: h.id,
     sendDate: h.send_date,
     smtFactory: h.smt_factory || null,
+    expressNo: h.express_no || null,
     remark: h.remark || null,
     createdAt: h.created_at,
     createdByName: h.created_by_name || null,
+    outboundOrderId: h.outbound_order_id || null,
+    outboundOrderNo: h.outbound_order_no || null,
+    issueKind: h.wo_issue_kind || null,
+    issueKindLabel: h.wo_issue_kind
+      ? outboundService.WO_ISSUE_KIND_LABEL[h.wo_issue_kind] || h.wo_issue_kind
+      : null,
     items: loadItems.all(h.id).map((row) => {
       const mapped = mapFactorySendItem(row);
       const srcTable = db
@@ -327,7 +394,8 @@ function loadSnapshot(workOrderId) {
     .prepare(
       `SELECT * FROM work_order_bom_snapshot WHERE work_order_id = ? ORDER BY line_no, id`
     )
-    .all(Number(workOrderId));
+    .all(Number(workOrderId))
+    .filter((row) => !isDnpSnapshotRow(row));
 }
 
 function loadKittedQtyMap(workOrderId) {
@@ -343,20 +411,18 @@ function loadKittedQtyMap(workOrderId) {
   return Object.fromEntries(rows.map((r) => [Number(r.material_id), Number(r.qty) || 0]));
 }
 
-function linePrepStatus(requiredQty, kittedQty, stockQty) {
-  const required = Number(requiredQty) || 0;
-  const kitted = Number(kittedQty) || 0;
-  const stock = Number(stockQty) || 0;
-  if (required > 0 && kitted >= required) return 'ready';
-  if (kitted > 0) return 'partial';
-  if (stock < required) return 'shortage';
-  return 'pending';
+function linePrepStatus(requiredQty, availableForThis, issuedQty, unmatched) {
+  if (unmatched) return 'shortage';
+  const remainingNeed = Math.max(0, (Number(requiredQty) || 0) - (Number(issuedQty) || 0));
+  if (remainingNeed <= 0) return 'ready';
+  if (remainingNeed > (Number(availableForThis) || 0) + 1e-9) return 'shortage';
+  if ((Number(issuedQty) || 0) > 0) return 'partial';
+  return 'ready';
 }
 
 export function computeMatch(workOrderId) {
   ensurePcbSnapshotLine(workOrderId);
   const snap = loadSnapshot(workOrderId);
-  const db = getDb();
   const kittedMap = loadKittedQtyMap(workOrderId);
   const grouped = new Map();
   for (const it of snap) {
@@ -389,17 +455,24 @@ export function computeMatch(workOrderId) {
     });
   }
   const summary = { total: 0, pending: 0, ready: 0, partial: 0, shortage: 0 };
+  const materialIds = [...grouped.values()].map((g) => g.materialId).filter(Boolean);
+  const lockMaps = lockService.loadLockMaps(materialIds);
+  const issuedMap = lockService.issuedQtyMap(workOrderId);
   const lines = [...grouped.values()].map((g) => {
-    const stock = g.materialId
-      ? db.prepare('SELECT IFNULL(quantity,0) AS q FROM inventory WHERE material_id = ?').get(g.materialId)?.q || 0
-      : 0;
     const required = g.requiredQty;
     const kittedQty = g.materialId ? kittedMap[Number(g.materialId)] || 0 : 0;
-    const remaining = Math.max(0, required - kittedQty);
-    const available = Math.min(stock, remaining);
-    const shortage = Math.max(0, remaining - stock);
-    let prepStatus = linePrepStatus(required, kittedQty, stock);
-    if (!g.materialId) prepStatus = 'shortage';
+    const mid = g.materialId ? Number(g.materialId) : null;
+    const unmatched = !mid;
+    const book = mid ? lockMaps.book[mid] || 0 : 0;
+    const locked = mid ? lockMaps.lockedByWo[mid]?.[Number(workOrderId)] || 0 : 0;
+    const lockedTotal = mid ? lockMaps.locked[mid] || 0 : 0;
+    const lockedByOthers = Math.max(0, lockedTotal - locked);
+    const available = mid ? lockMaps.available[mid] || 0 : 0;
+    const issuedQty = mid ? issuedMap[mid] || 0 : 0;
+    const remainingNeed = Math.max(0, required - issuedQty);
+    const availableForThis = available + locked;
+    const shortageQty = unmatched ? remainingNeed : Math.max(0, remainingNeed - availableForThis);
+    const prepStatus = linePrepStatus(required, availableForThis, issuedQty, unmatched);
     summary.total += 1;
     summary[prepStatus] += 1;
     return {
@@ -412,14 +485,20 @@ export function computeMatch(workOrderId) {
       package: g.package,
       qtyPer: g.qtyPer,
       requiredQty: required,
-      stockQty: stock,
+      stockQty: book,
+      bookQty: book,
       kittedQty,
       availableQty: available,
-      shortageQty: shortage,
+      lockedQty: locked,
+      lockedByOthersQty: lockedByOthers,
+      issuedQty,
+      remainingNeed,
+      canSendQty: unmatched ? 0 : Math.min(remainingNeed, book),
+      shortageQty,
       prepStatus,
       prepStatusLabel: PREP_LINE_STATUS_LABEL[prepStatus] || prepStatus,
       designator: g.designator,
-      unmatched: !g.materialId,
+      unmatched,
       isPcb: g.remark === PCB_SNAPSHOT_REMARK || String(g.designator || '').toUpperCase() === 'PCB',
       sources: g.sources,
     };
@@ -469,7 +548,36 @@ function mapOrder(row, extra = {}) {
     dueAlert: dueAlertFor(row.due_date),
     ...qtyProgress(row),
     ...extra,
+    composition: extra.composition || '',
   };
+}
+
+function loadCompositionMap(ids) {
+  const list = [...new Set((ids || []).map(Number).filter(Boolean))];
+  if (!list.length) return {};
+  const placeholders = list.map(() => '?').join(',');
+  const rows = getDb()
+    .prepare(
+      `SELECT i.work_order_id, IFNULL(a.product_name, i.name) AS name
+       FROM work_order_items i
+       LEFT JOIN products a ON a.id = i.assembly_id
+       WHERE i.work_order_id IN (${placeholders})
+       ORDER BY i.sort_no, i.id`
+    )
+    .all(...list);
+  const map = {};
+  for (const r of rows) {
+    if (!map[r.work_order_id]) map[r.work_order_id] = [];
+    if (r.name && !map[r.work_order_id].includes(r.name)) map[r.work_order_id].push(r.name);
+  }
+  return map;
+}
+
+function compositionLabel(productName, names) {
+  const uniq = (names || []).filter(Boolean);
+  if (!uniq.length) return '';
+  if (uniq.length === 1 && uniq[0] === productName) return '';
+  return uniq.join('、');
 }
 
 function getOrderRow(id) {
@@ -503,6 +611,23 @@ export function listWorkOrders(query = {}) {
   if (factory) {
     where.push('wo.smt_factory = ?');
     params.push(factory);
+  }
+  if (query.pendingReturn) {
+    where.push(`(
+      wo.plan_qty > IFNULL(wr.returned_qty, 0)
+      OR EXISTS (
+        SELECT 1
+        FROM work_order_items i
+        LEFT JOIN (
+          SELECT work_order_item_id, IFNULL(SUM(quantity), 0) AS qty
+          FROM work_order_shipments
+          WHERE work_order_item_id IS NOT NULL
+          GROUP BY work_order_item_id
+        ) s ON s.work_order_item_id = i.id
+        WHERE i.work_order_id = wo.id
+          AND i.plan_qty > IFNULL(s.qty, IFNULL(i.returned_qty, 0))
+      )
+    )`);
   }
   const q = String(query.q || '').trim();
   if (q) {
@@ -540,8 +665,16 @@ export function listWorkOrders(query = {}) {
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset);
+  const compositionMap = loadCompositionMap(rows.map((r) => r.id));
+  const includeItems = query.includeItems || query.pendingReturn;
+  const itemsMap = includeItems ? loadItemsMap(rows.map((r) => r.id)) : {};
   return {
-    list: rows.map((r) => mapOrder(r)),
+    list: rows.map((r) =>
+      mapOrder(r, {
+        composition: compositionLabel(r.product_name, compositionMap[r.id] || []),
+        items: includeItems ? itemsMap[r.id] || [] : undefined,
+      })
+    ),
     total,
     page,
     pageSize,
@@ -560,8 +693,8 @@ export function listWorkOrderStats() {
        GROUP BY cockpit_status`
     )
     .all();
-  const counts = { draft: 0, in_production: 0, closed: 0 };
-  const planQty = { draft: 0, in_production: 0, closed: 0 };
+  const counts = { draft: 0, in_production: 0, closed: 0, aborted: 0 };
+  const planQty = { draft: 0, in_production: 0, closed: 0, aborted: 0 };
   for (const r of rows) {
     if (counts[r.cockpit_status] != null) {
       counts[r.cockpit_status] = Number(r.c) || 0;
@@ -569,30 +702,13 @@ export function listWorkOrderStats() {
     }
   }
 
-  const subRows = db
-    .prepare(
-      `SELECT ${subStageExpr()} AS sub_stage, COUNT(*) AS c
-       FROM work_orders wo
-       ${QTY_JOINS}
-       WHERE ${cockpitStatusExpr()} = 'in_production'
-       GROUP BY sub_stage`
-    )
-    .all();
-  const subStageCounts = Object.fromEntries(SUB_STAGE_ORDER.map((k) => [k, 0]));
-  for (const r of subRows) {
-    if (r.sub_stage && subStageCounts[r.sub_stage] != null) {
-      subStageCounts[r.sub_stage] = Number(r.c) || 0;
-    }
-  }
-
   const pending = db
     .prepare(
       `SELECT
-         IFNULL(SUM(max(0, wo.plan_qty - IFNULL(wr.returned_qty, 0))), 0) AS pending_return,
-         IFNULL(SUM(max(0, IFNULL(wr.returned_qty, 0) - IFNULL(wd.shipped_qty, 0))), 0) AS pending_ship
+         IFNULL(SUM(max(0, wo.plan_qty - IFNULL(wr.returned_qty, 0))), 0) AS pending_return
        FROM work_orders wo
        ${QTY_JOINS}
-       WHERE ${cockpitStatusExpr()} != 'closed'`
+       WHERE ${cockpitStatusExpr()} IN ('draft', 'in_production')`
     )
     .get();
 
@@ -601,14 +717,6 @@ export function listWorkOrderStats() {
       .prepare(
         `SELECT IFNULL(SUM(quantity), 0) AS q
          FROM work_order_shipments
-         WHERE date(ship_date) = date('now', 'localtime')`
-      )
-      .get()?.q || 0;
-  const todayShippedQty =
-    db
-      .prepare(
-        `SELECT IFNULL(SUM(quantity), 0) AS q
-         FROM work_order_deliveries
          WHERE date(ship_date) = date('now', 'localtime')`
       )
       .get()?.q || 0;
@@ -634,49 +742,16 @@ export function listWorkOrderStats() {
     .filter((x) => x.dueAlert.level === 'overdue' || x.dueAlert.level === 'due_3' || x.dueAlert.level === 'due_7')
     .sort((a, b) => (a.dueAlert.days ?? 99) - (b.dueAlert.days ?? 99));
 
-  const openRows = db
-    .prepare(
-      `SELECT wo.id, wo.order_no, p.product_name, p.product_code
-       FROM work_orders wo
-       JOIN products p ON p.id = wo.product_id
-       ${QTY_JOINS}
-       WHERE ${cockpitStatusExpr()} != 'closed'
-       ORDER BY wo.id DESC
-       LIMIT 80`
-    )
-    .all();
-  const prepAlerts = [];
-  for (const r of openRows) {
-    const match = computeMatch(r.id);
-    const shortages = (match.lines || []).filter((l) => l.prepStatus === 'shortage');
-    if (!shortages.length) continue;
-    prepAlerts.push({
-      workOrderId: r.id,
-      orderNo: r.order_no,
-      productName: r.product_name || r.product_code || r.order_no,
-      shortageCount: shortages.length,
-      shortages: shortages.slice(0, 3).map((l) => ({
-        materialCode: l.materialCode,
-        materialName: l.spec || l.materialName || l.materialCode,
-        shortageQty: l.shortageQty,
-      })),
-    });
-  }
-
   return {
     counts,
     planQty,
-    subStageCounts,
     total: Object.values(counts).reduce((s, n) => s + n, 0),
     today: {
       returnedQty: Number(todayReturnedQty) || 0,
-      shippedQty: Number(todayShippedQty) || 0,
       pendingReturnQty: Number(pending?.pending_return) || 0,
-      pendingShipQty: Number(pending?.pending_ship) || 0,
     },
     inProduction,
     dueAlerts,
-    prepAlerts,
   };
 }
 
@@ -699,13 +774,16 @@ export function getWorkOrder(id) {
   const items = loadItems(id, match.materialReady);
   const shipments = loadShipments(id);
   const mappedMilestones = mapMilestones(milestones);
+  const compositionMap = loadCompositionMap([id]);
   return mapOrder(fresh, {
+    composition: compositionLabel(fresh.product_name, compositionMap[Number(id)] || []),
     milestones: mappedMilestones,
     match,
     snapshot: match.lines,
     prepSummary: match.prepSummary,
     prepList: loadPrepListSummary(id),
     factorySends: loadFactorySends(id),
+    materialOutbounds: outboundService.listConfirmedProductionIssues(id),
     items,
     deliveries: loadDeliveries(id),
     actions: buildActions(fresh, items, {
@@ -741,9 +819,9 @@ function latestBomId(assemblyId) {
 }
 
 function assertAssemblyReady(assembly, { needPcb = true } = {}) {
-  if (!assembly || assembly.status !== 1) throw new AppError('组成无效或已停用', 400);
+  if (!assembly || assembly.status !== 1) throw new AppError('单板无效或已停用', 400);
   if ((assembly.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project) {
-    throw new AppError(`${assembly.product_name} 是项目，不能当作组成生产`, 400);
+    throw new AppError(`${assembly.product_name} 是项目，不能当作单板生产`, 400);
   }
   if (needPcb) {
     const pcb = assembly.material_id
@@ -751,7 +829,7 @@ function assertAssemblyReady(assembly, { needPcb = true } = {}) {
       : null;
     if (!pcb || String(pcb.category || '').toLowerCase() !== 'pcb') {
       throw new AppError(
-        `${assembly.product_name} 尚未关联 PCB 空板，请先在组成档案关联空板`,
+        `${assembly.product_name} 尚未关联 PCB 空板，请先在单板档案关联空板`,
         400
       );
     }
@@ -777,7 +855,9 @@ function insertSnapshotLines(db, { workOrderId, bomId, planQty, assemblyId, work
   );
   let lineNo = lineNoStart;
   for (const it of items) {
+    if (Number(it.dnp) === 1 || isDnpSnapshotRow(it)) continue;
     const qtyPer = Number(it.quantity);
+    if (!(qtyPer > 0)) continue;
     insert.run(
       Number(workOrderId),
       lineNo++,
@@ -900,7 +980,7 @@ function insertItemRow(db, { workOrderId, assembly, planQty, bomId, sortNo, rema
 export function createWorkOrder(body, userId) {
   const productId = Number(body.productId);
   const planQty = Number(body.planQty);
-  if (!productId) throw new AppError('请选择项目或组成', 400);
+  if (!productId) throw new AppError('请选择项目或单板', 400);
   if (!Number.isFinite(planQty) || planQty <= 0) throw new AppError('计划数量必须大于 0', 400);
   const smtFactory = parseSmtFactory(body.smtFactory) ?? null;
 
@@ -926,12 +1006,12 @@ export function createWorkOrder(body, userId) {
               assemblyId: c.assembly_id,
               planQty: planQty * (Number(c.qty_per) || 1),
             }));
-    if (!source.length) throw new AppError('请先在项目档案维护组成清单，或在本单勾选要生产的组成', 400);
+    if (!source.length) throw new AppError('请先在项目档案维护单板清单，或在本单勾选要生产的单板', 400);
     for (const it of source) {
       const assemblyId = Number(it.assemblyId);
       const qty = Number(it.planQty);
-      if (!assemblyId) throw new AppError('请选择组成', 400);
-      if (!Number.isFinite(qty) || qty <= 0) throw new AppError('组成数量必须大于 0', 400);
+      if (!assemblyId) throw new AppError('请选择单板', 400);
+      if (!Number.isFinite(qty) || qty <= 0) throw new AppError('单板数量必须大于 0', 400);
       const assembly = db.prepare('SELECT * FROM products WHERE id = ?').get(assemblyId);
       assertAssemblyReady(assembly);
       let bomId = it.bomId != null && it.bomId !== '' ? Number(it.bomId) : latestBomId(assemblyId);
@@ -945,7 +1025,7 @@ export function createWorkOrder(body, userId) {
   } else {
     assertAssemblyReady(product);
     headerBomId = body.bomId != null && body.bomId !== '' ? Number(body.bomId) : latestBomId(productId);
-    if (!headerBomId) throw new AppError('请关联 BOM（组成下暂无可用 BOM）', 400);
+    if (!headerBomId) throw new AppError('请关联 BOM（单板下暂无可用 BOM）', 400);
     const bom = db.prepare('SELECT * FROM boms WHERE id = ?').get(headerBomId);
     if (!bom) throw new AppError('BOM 不存在', 400);
     lines.push({ assembly: product, planQty, bomId: headerBomId });
@@ -953,7 +1033,7 @@ export function createWorkOrder(body, userId) {
 
   db.exec('BEGIN');
   try {
-    const orderNo = nextBizNo('WO', 'WO', 3);
+    const orderNo = nextWorkOrderNo();
     const result = db
       .prepare(
         `INSERT INTO work_orders (
@@ -1015,7 +1095,10 @@ export function updateWorkOrder(id, body) {
   const db = getDb();
   const current = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(Number(id));
   if (!current) throw new AppError('生产单不存在', 404);
-  if (current.status === 'closed') throw new AppError('已结单不可编辑', 400);
+  if (current.status === 'closed' || current.flow_status === 'closed') {
+    throw new AppError('已结单不可编辑', 400);
+  }
+  if (current.flow_status === 'aborted') throw new AppError('已中止不可编辑', 400);
 
   const smtFactory =
     body.smtFactory !== undefined ? parseSmtFactory(body.smtFactory) : current.smt_factory;
@@ -1049,7 +1132,8 @@ export function updateMilestones(id, body = {}) {
   const db = getDb();
   const current = db.prepare('SELECT * FROM work_orders WHERE id = ?').get(Number(id));
   if (!current) throw new AppError('生产单不存在', 404);
-  if (current.status === 'closed') throw new AppError('已结单', 400);
+  if (current.status === 'closed' || current.flow_status === 'closed') throw new AppError('已结单', 400);
+  if (current.flow_status === 'aborted') throw new AppError('已中止', 400);
   ensureMilestones(id);
   const m = db
     .prepare('SELECT * FROM work_order_milestones WHERE work_order_id = ?')
@@ -1140,6 +1224,7 @@ export function startProduction(id) {
   if (!current) throw new AppError('生产单不存在', 404);
   const flow = current.cockpit_status || 'draft';
   if (flow === 'closed') throw new AppError('已结单', 400);
+  if (flow === 'aborted') throw new AppError('已中止', 400);
   if (flow === 'in_production') throw new AppError('已在生产中', 400);
   if (flow !== 'draft') throw new AppError('仅未下单可开始生产', 400);
   db.prepare(
@@ -1157,7 +1242,9 @@ export function startProduction(id) {
 export function confirmPrep(id) {
   const current = getOrderRow(id);
   if (!current) throw new AppError('生产单不存在', 404);
-  if (current.cockpit_status === 'closed') throw new AppError('已结单', 400);
+  if (current.cockpit_status === 'closed' || current.cockpit_status === 'aborted') {
+    throw new AppError(current.cockpit_status === 'aborted' ? '已中止' : '已结单', 400);
+  }
   ensureMilestones(id);
   const m = getDb()
     .prepare('SELECT prep_done FROM work_order_milestones WHERE work_order_id = ?')
@@ -1176,7 +1263,7 @@ export function confirmPrep(id) {
   return updateMilestones(id, { prepDone: true });
 }
 
-/** 送外包厂：不扣库存 */
+/** 送外协厂：不扣库存 */
 export function sendToFactory(id, body = {}) {
   const current = getOrderRow(id);
   if (!current) throw new AppError('生产单不存在', 404);
@@ -1187,9 +1274,11 @@ export function sendToFactory(id, body = {}) {
     .get(Number(id));
   if (!m?.prep_done) throw new AppError('请先确认备料，再送厂', 400);
   if (m?.ship_factory) throw new AppError('已送厂', 400);
+  const expressNo = String(body.expressNo || '').trim();
+  if (!expressNo) throw new AppError('请填写快递单号，方便事后追溯', 400);
   return updateMilestones(id, {
     shipFactory: true,
-    shipExpressNo: body.expressNo,
+    shipExpressNo: expressNo,
   });
 }
 
@@ -1197,9 +1286,9 @@ export function addWorkOrderItem(id, body = {}) {
   const current = getOrderRow(id);
   if (!current) throw new AppError('生产单不存在', 404);
   const flow = current.cockpit_status || 'draft';
-  if (flow === 'closed') throw new AppError('已结单不可新增产品组成', 400);
+  if (flow === 'closed' || flow === 'aborted') throw new AppError(flow === 'aborted' ? '已中止' : '已结单不可新增单板', 400);
   const assemblyId = Number(body.assemblyId);
-  if (!assemblyId) throw new AppError('请选择组成', 400);
+  if (!assemblyId) throw new AppError('请选择单板', 400);
   const planQty = Number(body.planQty);
   if (!Number.isFinite(planQty) || planQty <= 0) throw new AppError('需求数量必须大于 0', 400);
   const db = getDb();
@@ -1208,12 +1297,12 @@ export function addWorkOrderItem(id, body = {}) {
   const exists = db
     .prepare('SELECT id FROM work_order_items WHERE work_order_id = ? AND assembly_id = ?')
     .get(Number(id), assemblyId);
-  if (exists) throw new AppError('该组成已在本单中', 400);
+  if (exists) throw new AppError('该单板已在本单中', 400);
   let bomId = body.bomId != null && body.bomId !== '' ? Number(body.bomId) : latestBomId(assemblyId);
   if (!bomId) throw new AppError(`${assembly.product_name} 没有可用 BOM`, 400);
 
   const list = db.prepare('SELECT status FROM work_order_prep_lists WHERE work_order_id = ?').get(Number(id));
-  if (list?.status === 'done') throw new AppError('已确认送厂，不能再增加组成', 400);
+  if (list?.status === 'done') throw new AppError('已确认送厂，不能再增加单板', 400);
 
   const maxSort =
     db.prepare(`SELECT IFNULL(MAX(sort_no), 0) AS n FROM work_order_items WHERE work_order_id = ?`).get(
@@ -1298,6 +1387,37 @@ export function addDelivery(id, body = {}, userId) {
   return getWorkOrder(id);
 }
 
+function insertShipmentRow(db, { workOrderId, itemId, quantity, shipDate, expressNo, remark, userId }) {
+  db.prepare(
+    `INSERT INTO work_order_shipments (
+      work_order_id, work_order_item_id, ship_date, quantity, express_no, remark, operator_id, stocked
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0)`
+  ).run(
+    Number(workOrderId),
+    itemId || null,
+    shipDate,
+    quantity,
+    expressNo || null,
+    remark || null,
+    userId || null
+  );
+  if (itemId) {
+    const summed =
+      db
+        .prepare(
+          `SELECT IFNULL(SUM(quantity), 0) AS q
+           FROM work_order_shipments WHERE work_order_item_id = ?`
+        )
+        .get(Number(itemId))?.q || 0;
+    db.prepare(
+      `UPDATE work_order_items SET returned_qty = ?, updated_at=datetime('now','localtime') WHERE id = ?`
+    ).run(summed, Number(itemId));
+  }
+  db.prepare(
+    `UPDATE work_orders SET status='partial_shipped', updated_at=datetime('now','localtime') WHERE id=?`
+  ).run(Number(workOrderId));
+}
+
 export function addShipment(id, body, userId) {
   const current = getOrderRow(id);
   if (!current) throw new AppError('生产单不存在', 404);
@@ -1309,43 +1429,25 @@ export function addShipment(id, body, userId) {
   const shipDate = body.shipDate || new Date().toISOString().slice(0, 10);
   const items = loadItems(id, current.material_ready);
   const itemId = body.itemId != null && body.itemId !== '' ? Number(body.itemId) : null;
+  if (items.length && !itemId) throw new AppError('请选择单板', 400);
   let remaining = Math.max(0, Number(current.plan_qty) - (Number(current.returned_qty) || 0));
   if (itemId) {
     const item = items.find((it) => it.id === itemId);
-    if (!item) throw new AppError('产品组成不存在', 404);
+    if (!item) throw new AppError('单板明细不存在', 404);
     remaining = item.pendingReturnQty;
   }
   if (quantity > remaining) throw new AppError(`贴回不能超过待贴回数量 ${remaining}`, 400);
 
   const db = getDb();
-  db.prepare(
-    `INSERT INTO work_order_shipments (
-      work_order_id, work_order_item_id, ship_date, quantity, express_no, remark, operator_id, stocked
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0)`
-  ).run(
-    Number(id),
+  insertShipmentRow(db, {
+    workOrderId: id,
     itemId,
-    shipDate,
     quantity,
-    body.expressNo ? String(body.expressNo).trim() : null,
-    body.remark ? String(body.remark).trim() : null,
-    userId || null
-  );
-  if (itemId) {
-    const summed =
-      db
-        .prepare(
-          `SELECT IFNULL(SUM(quantity), 0) AS q
-           FROM work_order_shipments WHERE work_order_item_id = ?`
-        )
-        .get(itemId)?.q || 0;
-    db.prepare(
-      `UPDATE work_order_items SET returned_qty = ?, updated_at=datetime('now','localtime') WHERE id = ?`
-    ).run(summed, itemId);
-  }
-  db.prepare(
-    `UPDATE work_orders SET status='partial_shipped', updated_at=datetime('now','localtime') WHERE id=?`
-  ).run(Number(id));
+    shipDate,
+    expressNo: body.expressNo ? String(body.expressNo).trim() : null,
+    remark: body.remark ? String(body.remark).trim() : null,
+    userId,
+  });
   return getWorkOrder(id);
 }
 
@@ -1357,9 +1459,7 @@ export function closeWorkOrder(id) {
   if (flow !== 'in_production') throw new AppError('仅生产中可结单', 400);
   const plan = Number(current.plan_qty);
   const returned = Number(current.returned_qty) || 0;
-  const shipped = Number(current.shipped_qty) || 0;
   if (returned < plan) throw new AppError('已贴回未达需求数量，不能结单', 400);
-  if (shipped < plan) throw new AppError('已出货未达需求数量，不能结单', 400);
   getDb()
     .prepare(
       `UPDATE work_orders SET
@@ -1370,7 +1470,100 @@ export function closeWorkOrder(id) {
        WHERE id=?`
     )
     .run(Number(id));
+  lockService.releaseAllForWorkOrder(id, null, '结单释放剩余锁定');
   return getWorkOrder(id);
+}
+
+export function abortWorkOrder(id) {
+  const current = getOrderRow(id);
+  if (!current) throw new AppError('生产单不存在', 404);
+  const flow = current.cockpit_status || 'draft';
+  if (flow === 'closed') throw new AppError('已结单，不能中止', 400);
+  if (flow === 'aborted') throw new AppError('已中止', 400);
+  if (flow !== 'draft' && flow !== 'in_production') throw new AppError('当前状态不能中止', 400);
+  getDb()
+    .prepare(
+      `UPDATE work_orders SET
+         flow_status='aborted',
+         updated_at=datetime('now','localtime')
+       WHERE id=?`
+    )
+    .run(Number(id));
+  lockService.releaseAllForWorkOrder(id, null, '中止释放剩余锁定');
+  return getWorkOrder(id);
+}
+
+export function batchAddShipments(body = {}, userId) {
+  const lines = Array.isArray(body.items) ? body.items : [];
+  const shipDate = body.shipDate || localToday();
+  if (!lines.length) throw new AppError('请填写至少一笔贴回数量', 400);
+  const db = getDb();
+  const prepared = [];
+  for (const line of lines) {
+    const workOrderId = Number(line.workOrderId);
+    const quantity = Number(line.quantity);
+    const itemId = line.itemId != null && line.itemId !== '' ? Number(line.itemId) : null;
+    if (!workOrderId || !Number.isFinite(quantity) || quantity <= 0) continue;
+    const current = getOrderRow(workOrderId);
+    if (!current) throw new AppError('生产单不存在', 404);
+    const flow = current.cockpit_status || 'draft';
+    if (flow === 'draft') throw new AppError(`${current.order_no} 未下单，不能登记贴回`, 400);
+    if (flow !== 'in_production') throw new AppError(`${current.order_no} 当前不能登记贴回`, 400);
+    const items = loadItems(workOrderId, current.material_ready);
+    if (items.length && !itemId) {
+      throw new AppError(`${current.order_no} 请按单板填写贴回数量`, 400);
+    }
+    let remaining = Math.max(0, Number(current.plan_qty) - (Number(current.returned_qty) || 0));
+    let itemName = null;
+    if (itemId) {
+      const item = items.find((it) => it.id === itemId);
+      if (!item) throw new AppError(`${current.order_no} 单板明细不存在`, 404);
+      remaining = item.pendingReturnQty;
+      itemName = item.name;
+    }
+    if (quantity > remaining) {
+      throw new AppError(
+        `${current.order_no}${itemName ? ` ${itemName}` : ''} 贴回不能超过待贴回 ${remaining}`,
+        400
+      );
+    }
+    prepared.push({ workOrderId, itemId, quantity, orderNo: current.order_no });
+  }
+  if (!prepared.length) throw new AppError('请填写至少一笔贴回数量', 400);
+
+  db.exec('BEGIN');
+  try {
+    for (const row of prepared) {
+      insertShipmentRow(db, {
+        workOrderId: row.workOrderId,
+        itemId: row.itemId,
+        quantity: row.quantity,
+        shipDate,
+        userId,
+      });
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  const woIds = [...new Set(prepared.map((row) => row.workOrderId))];
+  return {
+    list: woIds.map((id) => {
+      const wo = getWorkOrder(id);
+      return {
+        workOrderId: wo.id,
+        orderNo: wo.orderNo,
+        productName: wo.productName,
+        planQty: wo.planQty,
+        returnedQty: wo.returnedQty,
+        pendingReturnQty: wo.pendingReturnQty,
+        reachedPlanReturn: wo.reachedPlanReturn,
+        canClose: !!wo.actions?.canClose,
+      };
+    }),
+  };
 }
 
 /** 将贴回未入库成品转入库（需产品已关联物料） */
@@ -1396,12 +1589,12 @@ export function stockShipment(workOrderId, shipmentId, userId) {
       .get(Number(ship.work_order_item_id), Number(workOrderId));
     if (item?.stock_material_id) stockMaterialId = item.stock_material_id;
     else if (item?.assembly_id && !item.stock_material_id) {
-      throw new AppError(`${item.product_name || '该组成'} 尚未生成成品 PCBA 库存编码，无法入库`, 400);
+      throw new AppError(`${item.product_name || '该单板'} 尚未生成成品 PCBA 库存编码，无法入库`, 400);
     }
   }
   if (!stockMaterialId) {
     throw new AppError(
-      '组成尚未生成成品 PCBA 库存编码，无法入库。请打开组成档案保存一次',
+      '单板尚未生成成品 PCBA 库存编码，无法入库。请打开单板档案保存一次',
       400
     );
   }

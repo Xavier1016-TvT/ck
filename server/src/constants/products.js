@@ -13,14 +13,14 @@ export const PRODUCT_KIND = {
 };
 
 export const PRODUCT_KIND_LABEL = {
-  assembly: '组成',
+  assembly: '单板',
   project: '项目',
 };
 
 export function normalizeProductKind(value, fallback = PRODUCT_KIND.assembly) {
   const v = String(value || '').trim().toLowerCase();
   if (v === PRODUCT_KIND.project || v === '项目') return PRODUCT_KIND.project;
-  if (v === PRODUCT_KIND.assembly || v === '组成') return PRODUCT_KIND.assembly;
+  if (v === PRODUCT_KIND.assembly || v === '组成' || v === '单板') return PRODUCT_KIND.assembly;
   return fallback;
 }
 

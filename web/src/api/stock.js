@@ -22,6 +22,10 @@ export function fetchMaterialBatches(materialId, params = {}) {
   return request(withQuery(`/api/inventory/${materialId}/batches`, params));
 }
 
+export function fetchMaterialLocks(materialId) {
+  return request(`/api/inventory/${materialId}/locks`);
+}
+
 export function fetchStockTransactions(params) {
   return request(withQuery('/api/stock-transactions', params));
 }

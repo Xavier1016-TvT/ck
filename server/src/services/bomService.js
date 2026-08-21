@@ -1,6 +1,7 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { PRODUCT_KIND } from '../constants/products.js';
+import { isDnpBomLine } from '../constants/bomDnp.js';
 import {
   finalizeMatchedItems,
   previewBomMatch,
@@ -41,6 +42,7 @@ function mapBom(row, items = null) {
           designator: it.designator,
           remark: it.remark,
           matchStatus: it.match_status,
+          dnp: Number(it.dnp) === 1,
         }))
       : undefined,
   };
@@ -64,6 +66,18 @@ function resolveItems(rawItems) {
   }
   const db = getDb();
   return rawItems.map((it, idx) => {
+    if (isDnpBomLine(it)) {
+      return {
+        lineNo: Number(it.lineNo) || idx + 1,
+        materialId: null,
+        materialCode: 'NC',
+        quantity: Number(it.quantity) > 0 ? Number(it.quantity) : 1,
+        designator: it.designator ? String(it.designator).trim() : null,
+        remark: it.remark ? String(it.remark).trim() : '不贴',
+        matchStatus: 'matched',
+        dnp: 1,
+      };
+    }
     const materialCode = String(it.materialCode || '').trim().toUpperCase();
     const quantity = Number(it.quantity);
     if (!materialCode) throw new AppError(`第 ${idx + 1} 行料号不能为空`, 400);
@@ -81,6 +95,7 @@ function resolveItems(rawItems) {
       designator: it.designator ? String(it.designator).trim() : null,
       remark: it.remark ? String(it.remark).trim() : null,
       matchStatus: mat ? 'matched' : 'unmatched',
+      dnp: 0,
     };
   });
 }
@@ -123,7 +138,7 @@ export function listBoms(query = {}) {
     .prepare(
       `SELECT b.*, p.product_code, p.product_name,
               (SELECT COUNT(*) FROM bom_items i WHERE i.bom_id = b.id) AS item_count,
-              (SELECT COUNT(*) FROM bom_items i WHERE i.bom_id = b.id AND i.match_status='unmatched') AS unmatched_count
+              (SELECT COUNT(*) FROM bom_items i WHERE i.bom_id = b.id AND i.match_status='unmatched' AND IFNULL(i.dnp,0)=0) AS unmatched_count
        FROM boms b
        LEFT JOIN products p ON p.id = b.product_id
        ${whereSql}
@@ -173,8 +188,8 @@ function insertBomRecord(db, data) {
   const bomId = Number(result.lastInsertRowid);
   const insert = db.prepare(
     `INSERT INTO bom_items (
-       bom_id, line_no, material_id, material_code, quantity, designator, remark, match_status
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+       bom_id, line_no, material_id, material_code, quantity, designator, remark, match_status, dnp
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const it of data.items) {
     insert.run(
@@ -185,7 +200,8 @@ function insertBomRecord(db, data) {
       it.quantity,
       it.designator,
       it.remark,
-      it.matchStatus
+      it.matchStatus,
+      Number(it.dnp) === 1 ? 1 : 0
     );
   }
   if (data.confirmedMatch) {
@@ -197,9 +213,9 @@ function insertBomRecord(db, data) {
 function assertAssemblyProduct(productId) {
   if (!productId) return;
   const p = getDb().prepare('SELECT id, kind, product_name FROM products WHERE id = ?').get(Number(productId));
-  if (!p) throw new AppError('关联组成不存在', 400);
+  if (!p) throw new AppError('关联单板不存在', 400);
   if ((p.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project) {
-    throw new AppError('BOM 只能挂在组成上，不能挂项目', 400);
+    throw new AppError('BOM 只能挂在单板上，不能挂项目', 400);
   }
 }
 
@@ -346,7 +362,7 @@ export function deleteBom(id) {
   const used = db.prepare('SELECT id FROM work_orders WHERE bom_id = ? LIMIT 1').get(Number(id));
   if (used) throw new AppError('BOM 已关联生产单，不能删除', 400);
   const usedItem = db.prepare('SELECT id FROM work_order_items WHERE bom_id = ? LIMIT 1').get(Number(id));
-  if (usedItem) throw new AppError('BOM 已用于生产组成，不能删除', 400);
+  if (usedItem) throw new AppError('BOM 已用于生产单板，不能删除', 400);
   db.prepare('DELETE FROM boms WHERE id = ?').run(Number(id));
   return { id: Number(id) };
 }

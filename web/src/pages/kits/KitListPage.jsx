@@ -1,11 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Button, Select, Space, Tag, Typography, message } from 'antd';
+import { Button, Input, Select, Space, Tag, Typography, message } from 'antd';
 import Table from '../../components/StickyTable';
-import { ReloadOutlined } from '@ant-design/icons';
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
-import { fetchKits } from '../../api/kits';
+import { fetchPrepLists } from '../../api/workOrders';
 
-const { Title } = Typography;
+const { Title, Text } = Typography;
+
+const STATUS_COLOR = {
+  pending: 'default',
+  preparing: 'processing',
+  done: 'success',
+};
 
 export default function KitListPage() {
   const navigate = useNavigate();
@@ -15,11 +21,12 @@ export default function KitListPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [status, setStatus] = useState();
+  const [q, setQ] = useState('');
 
   async function load() {
     setLoading(true);
     try {
-      const data = await fetchKits({ page, pageSize, status });
+      const data = await fetchPrepLists({ page, pageSize, status, q });
       setList(data.list || []);
       setTotal(data.total || 0);
     } catch (e) {
@@ -33,22 +40,52 @@ export default function KitListPage() {
     load();
   }, [page, pageSize, status]);
 
+  function openPrep(row) {
+    navigate(`/kits/${row.workOrderId}`, { state: { from: 'kits' } });
+  }
+
   return (
     <div>
       <Title level={3} style={{ marginTop: 0 }}>
         配料单
       </Title>
-      <Space style={{ marginBottom: 16 }}>
+      <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
+        按板子备料、寄送。点进去就是备料表。
+      </Text>
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Input
+          allowClear
+          placeholder="产品 / 单板 / 订单号"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onPressEnter={() => {
+            setPage(1);
+            load();
+          }}
+          style={{ width: 240 }}
+        />
+        <Button
+          icon={<SearchOutlined />}
+          onClick={() => {
+            setPage(1);
+            load();
+          }}
+        >
+          查询
+        </Button>
         <Select
           allowClear
           placeholder="状态"
           style={{ width: 140 }}
           value={status}
-          onChange={setStatus}
+          onChange={(v) => {
+            setPage(1);
+            setStatus(v);
+          }}
           options={[
-            { value: 'draft', label: '草稿' },
-            { value: 'issued', label: '已发料' },
-            { value: 'cancelled', label: '已取消' },
+            { value: 'pending', label: '待备料' },
+            { value: 'preparing', label: '备料中' },
+            { value: 'done', label: '已完成' },
           ]}
         />
         <Button icon={<ReloadOutlined />} onClick={load}>
@@ -56,7 +93,7 @@ export default function KitListPage() {
         </Button>
       </Space>
       <Table
-        rowKey="id"
+        rowKey="workOrderId"
         loading={loading}
         dataSource={list}
         pagination={{
@@ -69,28 +106,35 @@ export default function KitListPage() {
           },
         }}
         columns={[
-          { title: '配料单号', dataIndex: 'orderNo', width: 140 },
-          { title: '生产单', dataIndex: 'workOrderNo', width: 140 },
+          {
+            title: '产品 / 单板',
+            dataIndex: 'title',
+            render: (v, row) => (
+              <div>
+                <div>{v || row.productName}</div>
+                {row.productCode ? (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {row.productCode}
+                  </Text>
+                ) : null}
+              </div>
+            ),
+          },
+          { title: '数量', dataIndex: 'planQty', width: 80 },
+          { title: '外协厂', dataIndex: 'smtFactory', width: 120, render: (v) => v || '-' },
+          { title: '交期', dataIndex: 'dueDate', width: 120, render: (v) => v || '-' },
           {
             title: '状态',
             dataIndex: 'status',
             width: 100,
-            render: (v) =>
-              v === 'issued' ? (
-                <Tag color="green">已发料</Tag>
-              ) : v === 'cancelled' ? (
-                <Tag>已取消</Tag>
-              ) : (
-                <Tag color="processing">草稿</Tag>
-              ),
+            render: (v, row) => <Tag color={STATUS_COLOR[v] || 'default'}>{row.statusLabel}</Tag>,
           },
-          { title: '发料时间', dataIndex: 'issuedAt' },
           {
             title: '操作',
             width: 100,
             render: (_, row) => (
-              <Button type="link" onClick={() => navigate(`/kits/${row.id}`)}>
-                详情
+              <Button type="link" onClick={() => openPrep(row)}>
+                打开
               </Button>
             ),
           },

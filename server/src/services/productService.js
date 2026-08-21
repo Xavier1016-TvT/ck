@@ -3,6 +3,7 @@ import { AppError } from '../utils/AppError.js';
 import {
   PRODUCT_CATEGORY_PCBA,
   PRODUCT_KIND,
+  PRODUCT_KIND_LABEL,
   normalizeProductKind,
   resolveProductCodePrefix,
 } from '../constants/products.js';
@@ -27,7 +28,8 @@ function mapProduct(row, knowledge = null) {
     stockMaterialCode: row.stock_material_code || null,
     stockImagePath: row.stock_image_path || null,
     kind: row.kind || PRODUCT_KIND.assembly,
-    kindLabel: (row.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project ? '项目' : '组成',
+    kindLabel:
+      PRODUCT_KIND_LABEL[normalizeProductKind(row.kind)] || PRODUCT_KIND_LABEL.assembly,
     remark: row.remark,
     status: row.status,
     createdAt: row.created_at,
@@ -493,20 +495,20 @@ function assertKindChange(db, current, nextKind) {
   if (from === nextKind) return;
   if (nextKind === PRODUCT_KIND.project) {
     const bom = db.prepare('SELECT id FROM boms WHERE product_id = ? LIMIT 1').get(current.id);
-    if (bom) throw new AppError('该组成已有 BOM，不能改成项目。BOM 要留在组成上。', 400);
+    if (bom) throw new AppError('该单板已有 BOM，不能改成项目。BOM 要留在单板上。', 400);
     const usedAsAsm = db
       .prepare('SELECT id FROM product_components WHERE assembly_id = ? LIMIT 1')
       .get(current.id);
-    if (usedAsAsm) throw new AppError('该组成已被项目引用，不能改成项目', 400);
+    if (usedAsAsm) throw new AppError('该单板已被项目引用，不能改成项目', 400);
     const usedItem = db
       .prepare('SELECT id FROM work_order_items WHERE assembly_id = ? LIMIT 1')
       .get(current.id);
-    if (usedItem) throw new AppError('该组成已用于生产单，不能改成项目', 400);
+    if (usedItem) throw new AppError('该单板已用于生产单，不能改成项目', 400);
   } else {
     const comps = db
       .prepare('SELECT id FROM product_components WHERE project_id = ? LIMIT 1')
       .get(current.id);
-    if (comps) throw new AppError('请先清空组成清单，再改成组成', 400);
+    if (comps) throw new AppError('请先清空单板清单，再改成单板', 400);
   }
 }
 
@@ -657,20 +659,20 @@ export function setProductComponents(id, body = {}) {
   const project = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(id));
   if (!project) throw new AppError('产品不存在', 404);
   if ((project.kind || PRODUCT_KIND.assembly) !== PRODUCT_KIND.project) {
-    throw new AppError('只有项目才能维护组成清单', 400);
+    throw new AppError('只有项目才能维护单板清单', 400);
   }
   const items = Array.isArray(body.items) ? body.items : [];
   const seen = new Set();
   const normalized = items.map((it, idx) => {
     const assemblyId = Number(it.assemblyId);
-    if (!assemblyId) throw new AppError(`第 ${idx + 1} 行请选择组成`, 400);
+    if (!assemblyId) throw new AppError(`第 ${idx + 1} 行请选择单板`, 400);
     if (assemblyId === Number(id)) throw new AppError('项目不能引用自己', 400);
-    if (seen.has(assemblyId)) throw new AppError('同一组成不能重复添加', 400);
+    if (seen.has(assemblyId)) throw new AppError('同一单板不能重复添加', 400);
     seen.add(assemblyId);
     const asm = db.prepare('SELECT id, kind, product_name FROM products WHERE id = ?').get(assemblyId);
-    if (!asm) throw new AppError('组成不存在', 400);
+    if (!asm) throw new AppError('单板不存在', 400);
     if ((asm.kind || PRODUCT_KIND.assembly) !== PRODUCT_KIND.assembly) {
-      throw new AppError(`${asm.product_name} 不是组成，不能加入项目`, 400);
+      throw new AppError(`${asm.product_name} 不是单板，不能加入项目`, 400);
     }
     const qtyPer = it.qtyPer != null && it.qtyPer !== '' ? Number(it.qtyPer) : 1;
     if (!Number.isFinite(qtyPer) || qtyPer <= 0) {
@@ -715,13 +717,13 @@ export function deleteProduct(id) {
   const usedItem = db
     .prepare('SELECT id FROM work_order_items WHERE assembly_id = ? LIMIT 1')
     .get(Number(id));
-  if (usedItem) throw new AppError('组成已用于生产单，不能删除', 400);
+  if (usedItem) throw new AppError('单板已用于生产单，不能删除', 400);
   const usedComp = db
     .prepare(
       'SELECT id FROM product_components WHERE project_id = ? OR assembly_id = ? LIMIT 1'
     )
     .get(Number(id), Number(id));
-  if (usedComp) throw new AppError('已在项目组成清单中使用，不能删除', 400);
+  if (usedComp) throw new AppError('已在项目单板清单中使用，不能删除', 400);
   db.prepare('DELETE FROM products WHERE id = ?').run(Number(id));
   return { id: Number(id) };
 }

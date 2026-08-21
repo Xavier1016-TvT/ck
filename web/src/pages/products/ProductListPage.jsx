@@ -29,7 +29,7 @@ import {
 } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
 import MaterialSelect from '../../components/MaterialSelect';
-import { PRODUCT_KIND_OPTIONS } from '../../constants/productKinds';
+import { PRODUCT_KIND_LABEL, PRODUCT_KIND_OPTIONS } from '../../constants/productKinds';
 
 const { Title, Text } = Typography;
 
@@ -123,7 +123,7 @@ export default function ProductListPage() {
         产品档案
       </Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        组成是实际生产的板（有 BOM、PCB、成品库存）。项目是最终产品，只引用组成，不复制 BOM。
+        单板是一块要贴片的板（有 BOM、PCB、成品库存）。项目是整机或多项产品，只引用单板，不复制 BOM。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
@@ -189,7 +189,7 @@ export default function ProductListPage() {
             title: '类型',
             dataIndex: 'kind',
             width: 80,
-            render: (v) => (v === 'project' ? '项目' : '组成'),
+            render: (v) => PRODUCT_KIND_LABEL[v] || PRODUCT_KIND_LABEL.assembly,
           },
           { title: '名称', dataIndex: 'productName' },
           { title: '分类', dataIndex: 'category', width: 100 },
@@ -243,7 +243,7 @@ export default function ProductListPage() {
             name="kind"
             label="类型"
             rules={[{ required: true, message: '请选择类型' }]}
-            extra="一块要贴片的板选「组成」。整机/多项产品才选「项目」。"
+            extra="一块要贴片的板选「单板」。整机或多项产品才选「项目」。"
           >
             <Select options={PRODUCT_KIND_OPTIONS} />
           </Form.Item>
@@ -297,7 +297,7 @@ export default function ProductListPage() {
             <Form.Item
               name="materialId"
               label="关联 PCB（空板）"
-              extra="BOM 一般不含空板。组成下单时会把这块 PCB 和 BOM 零件一起匹配库存。"
+              extra="BOM 一般不含空板。单板下单时会把这块 PCB 和 BOM 零件一起匹配库存。"
             >
               <MaterialSelect
                 category="pcb"
@@ -307,7 +307,7 @@ export default function ProductListPage() {
             </Form.Item>
           ) : (
             <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-              项目本身没有 BOM / PCB。请到详情页维护它包含哪些组成。
+              项目本身没有 BOM / PCB。请到详情页维护它包含哪些单板。
             </Text>
           )}
           <Form.Item name="unit" label="单位">

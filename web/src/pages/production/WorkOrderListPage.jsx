@@ -8,7 +8,6 @@ import {
   Modal,
   Select,
   Space,
-  Tag,
   Typography,
   message,
 } from 'antd';
@@ -20,11 +19,8 @@ import { fetchProduct, fetchProducts } from '../../api/products';
 import { fetchBoms } from '../../api/boms';
 import { useAuth } from '../../auth/AuthContext';
 import { SMT_FACTORY_OPTIONS } from '../../constants/smtFactories';
-import {
-  PRODUCTION_FLOW,
-  PRODUCTION_FLOW_COLOR,
-  PRODUCTION_SUB_STAGE_COLOR,
-} from '../../constants/productionFlow';
+import { PRODUCTION_FLOW } from '../../constants/productionFlow';
+import { workOrderTableColumns } from './workOrderTableColumns';
 
 const { Title, Text } = Typography;
 
@@ -174,7 +170,7 @@ export default function WorkOrderListPage() {
         />
         <Select
           allowClear
-          placeholder="外包工厂"
+          placeholder="外协厂"
           style={{ width: 140 }}
           value={smtFactory}
           onChange={(v) => {
@@ -220,13 +216,16 @@ export default function WorkOrderListPage() {
             新建生产订单
           </Button>
         ) : null}
+        {canEdit ? (
+          <Button onClick={() => navigate('/production/returns')}>批量贴回</Button>
+        ) : null}
       </Space>
 
       <Table
         rowKey="id"
         loading={loading}
         dataSource={list}
-        scroll={{ x: 1320 }}
+        scroll={{ x: 1220 }}
         pagination={{
           current: page,
           pageSize,
@@ -243,60 +242,21 @@ export default function WorkOrderListPage() {
           onClick: () => navigate(`/production/${row.id}`),
           style: { cursor: 'pointer' },
         })}
-        columns={[
-          { title: '订单号', dataIndex: 'orderNo', width: 140 },
-          {
-            title: '产品/项目',
-            render: (_, r) => (
-              <span>
-                {r.productName || r.productCode || '-'}
-                {r.customerProject ? <Text type="secondary">　{r.customerProject}</Text> : null}
-              </span>
-            ),
-          },
-          { title: '需求', dataIndex: 'planQty', width: 80 },
-          { title: '交期', dataIndex: 'dueDate', width: 110, render: (v) => v || '-' },
-          { title: '外包工厂', dataIndex: 'smtFactory', width: 110, render: (v) => v || '-' },
-          {
-            title: '备料',
-            width: 110,
-            render: (_, r) => (
-              <span>
-                {r.prepQty || 0}
-                <Text type="secondary">　{r.prepStatusLabel || '-'}</Text>
-              </span>
-            ),
-          },
-          { title: '送厂', dataIndex: 'sentQty', width: 70 },
-          { title: '已贴回', dataIndex: 'returnedQty', width: 80 },
-          { title: '待贴回', dataIndex: 'pendingReturnQty', width: 80 },
-          {
-            title: '状态',
-            width: 150,
-            render: (_, r) => (
-              <Space size={4} wrap>
-                <Tag color={PRODUCTION_FLOW_COLOR[r.cockpitStatus]}>{r.cockpitStatusLabel}</Tag>
-                {r.subStageLabel ? (
-                  <Tag color={PRODUCTION_SUB_STAGE_COLOR[r.subStage]}>{r.subStageLabel}</Tag>
-                ) : null}
-              </Space>
-            ),
-          },
-        ]}
+        columns={workOrderTableColumns()}
       />
 
       <Modal title="新建生产订单" open={open} onOk={onCreate} onCancel={() => setOpen(false)} destroyOnHidden>
         <Form form={form} layout="vertical">
           <Form.Item label="订单号">
-            <Input disabled placeholder="保存后自动生成" />
+            <Input disabled placeholder="AB + 日期 + 两位流水，保存后生成" />
           </Form.Item>
-          <Form.Item name="productId" label="项目 / 组成" rules={[{ required: true, message: '请选择项目或组成' }]}>
+          <Form.Item name="productId" label="项目 / 单板" rules={[{ required: true, message: '请选择项目或单板' }]}>
             <Select
               showSearch
               optionFilterProp="label"
               options={products.map((p) => ({
                 value: p.id,
-                label: `${p.kind === 'project' ? '[项目] ' : '[组成] '}${p.productCode} ${p.productName}`,
+                label: `${p.kind === 'project' ? '[项目] ' : '[单板] '}${p.productCode} ${p.productName}`,
               }))}
             />
           </Form.Item>
@@ -331,7 +291,7 @@ export default function WorkOrderListPage() {
                             <Input />
                           </Form.Item>
                           <div style={{ width: 280 }}>
-                            {comp ? `${comp.assemblyCode} ${comp.assemblyName}` : '组成'}
+                            {comp ? `${comp.assemblyCode} ${comp.assemblyName}` : '单板'}
                             {comp && !comp.latestBomId ? (
                               <Text type="danger" style={{ display: 'block', fontSize: 12 }}>
                                 还没有 BOM，请先绑定
@@ -348,7 +308,7 @@ export default function WorkOrderListPage() {
                       );
                     })}
                     {!fields.length ? (
-                      <Text type="secondary">该项目还没有组成清单，请先到产品档案维护。</Text>
+                      <Text type="secondary">该项目还没有单板清单，请先到产品档案维护。</Text>
                     ) : null}
                   </>
                 )}
@@ -356,7 +316,7 @@ export default function WorkOrderListPage() {
             </>
           ) : (
             <>
-              <Form.Item name="bomId" label="BOM（不选则取组成最新有效版）">
+              <Form.Item name="bomId" label="BOM（不选则取单板最新有效版）">
                 <Select
                   allowClear
                   options={boms.map((b) => ({
@@ -378,7 +338,7 @@ export default function WorkOrderListPage() {
           <Form.Item name="customerProject" label="客户/需求方">
             <Input />
           </Form.Item>
-          <Form.Item name="smtFactory" label="外包工厂">
+          <Form.Item name="smtFactory" label="外协厂">
             <Select allowClear options={SMT_FACTORY_OPTIONS} placeholder="可不选" />
           </Form.Item>
           <Form.Item name="remark" label="备注">

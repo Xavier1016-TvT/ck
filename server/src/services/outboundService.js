@@ -9,6 +9,70 @@ import {
 } from './correctionRef.js';
 
 const TYPE_LABEL = { production: '生产领料', scrap: '报废', other: '其他出' };
+export const WO_ISSUE_KIND_LABEL = { first_kit: '首次备料', replenish: '补料' };
+
+function runTx(db, inTransaction, fn) {
+  if (inTransaction) return fn();
+  db.exec('BEGIN');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}
+
+export function nextWorkOrderIssueKind(workOrderId) {
+  const db = getDb();
+  const outCnt =
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM outbound_orders
+         WHERE work_order_id = ? AND outbound_type = 'production' AND status = 'confirmed'`
+      )
+      .get(Number(workOrderId))?.c || 0;
+  let sendCnt = 0;
+  const sendTable = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='work_order_factory_sends'`)
+    .get();
+  if (sendTable) {
+    sendCnt =
+      db
+        .prepare(`SELECT COUNT(*) AS c FROM work_order_factory_sends WHERE work_order_id = ?`)
+        .get(Number(workOrderId))?.c || 0;
+  }
+  return Number(outCnt) + Number(sendCnt) > 0 ? 'replenish' : 'first_kit';
+}
+
+function resolveWorkOrderLink(db, body, correctionRef = {}) {
+  let workOrderId =
+    body.workOrderId != null && body.workOrderId !== '' ? Number(body.workOrderId) : null;
+  let woIssueKind = body.woIssueKind ? String(body.woIssueKind).trim() : null;
+  const refOutId = correctionRef.refOutboundOrderId || null;
+  if (refOutId) {
+    const orig = db
+      .prepare('SELECT work_order_id, wo_issue_kind FROM outbound_orders WHERE id = ?')
+      .get(Number(refOutId));
+    if (orig?.work_order_id) {
+      if (!workOrderId) workOrderId = Number(orig.work_order_id);
+      if (!woIssueKind) woIssueKind = orig.wo_issue_kind || null;
+    }
+  }
+  if (!workOrderId) return { workOrderId: null, woIssueKind: null };
+  const wo = db.prepare('SELECT id FROM work_orders WHERE id = ?').get(workOrderId);
+  if (!wo) throw new AppError('关联生产单不存在', 400);
+  if (!woIssueKind) woIssueKind = nextWorkOrderIssueKind(workOrderId);
+  if (!['first_kit', 'replenish'].includes(woIssueKind)) {
+    throw new AppError('出库种类须为首次备料或补料', 400);
+  }
+  return { workOrderId, woIssueKind };
+}
 
 function mapOrder(row, items = [], allocsByItemId = {}, extras = {}) {
   if (!row) return null;
@@ -25,6 +89,10 @@ function mapOrder(row, items = [], allocsByItemId = {}, extras = {}) {
     refOutboundOrderId: row.ref_outbound_order_id ?? null,
     refOutboundOrderNo: row.ref_outbound_order_no ?? null,
     correctionType: row.correction_type ?? null,
+    workOrderId: row.work_order_id ?? null,
+    workOrderNo: row.work_order_no ?? null,
+    woIssueKind: row.wo_issue_kind ?? null,
+    woIssueKindLabel: row.wo_issue_kind ? WO_ISSUE_KIND_LABEL[row.wo_issue_kind] || row.wo_issue_kind : null,
     status: row.status,
     operatorId: row.operator_id,
     operatorName: row.operator_name || null,
@@ -166,6 +234,7 @@ export function listOutbounds(query = {}) {
     .prepare(
       `SELECT o.id AS order_id, o.order_no, o.status, o.outbound_type, o.department, o.express_no, o.created_at,
               o.ref_inbound_order_id, o.ref_outbound_order_id, o.correction_type,
+              o.work_order_id, o.wo_issue_kind, wo.order_no AS work_order_no,
               ref_in.order_no AS ref_inbound_order_no,
               ref_out.order_no AS ref_outbound_order_no,
               (SELECT COUNT(*) FROM outbound_orders c
@@ -176,6 +245,7 @@ export function listOutbounds(query = {}) {
               oi.id AS item_id, oi.quantity, oi.remark, oi.batch_id, oi.brand,
               m.material_code, m.material_name, m.spec, m.package
        FROM outbound_orders o
+       LEFT JOIN work_orders wo ON wo.id = o.work_order_id
        LEFT JOIN inbound_orders ref_in ON ref_in.id = o.ref_inbound_order_id
        LEFT JOIN outbound_orders ref_out ON ref_out.id = o.ref_outbound_order_id
        LEFT JOIN (
@@ -220,6 +290,10 @@ export function listOutbounds(query = {}) {
         refOutboundOrderId: r.ref_outbound_order_id ?? null,
         refOutboundOrderNo: r.ref_outbound_order_no ?? null,
         correctionType: r.correction_type ?? null,
+        workOrderId: r.work_order_id ?? null,
+        workOrderNo: r.work_order_no ?? null,
+        woIssueKind: r.wo_issue_kind ?? null,
+        woIssueKindLabel: r.wo_issue_kind ? WO_ISSUE_KIND_LABEL[r.wo_issue_kind] || r.wo_issue_kind : null,
         correctionAddCount: Number(r.correction_add_count || 0),
         correctionCutCount: Number(r.correction_cut_count || 0),
         createdAt: r.created_at,
@@ -235,10 +309,12 @@ export function getOutbound(id) {
   const row = getDb()
     .prepare(
       `SELECT o.*, u.display_name AS operator_name,
+              wo.order_no AS work_order_no,
               ref_in.order_no AS ref_inbound_order_no,
               ref_out.order_no AS ref_outbound_order_no
        FROM outbound_orders o
        LEFT JOIN users u ON u.id = o.operator_id
+       LEFT JOIN work_orders wo ON wo.id = o.work_order_id
        LEFT JOIN inbound_orders ref_in ON ref_in.id = o.ref_inbound_order_id
        LEFT JOIN outbound_orders ref_out ON ref_out.id = o.ref_outbound_order_id
        WHERE o.id = ?`
@@ -260,7 +336,7 @@ export function getOutbound(id) {
   });
 }
 
-export function createOutbound(body, operatorId) {
+export function createOutbound(body, operatorId, { inTransaction } = {}) {
   const outboundType = body.outboundType || 'production';
   if (!['production', 'scrap', 'other'].includes(outboundType)) {
     throw new AppError('出库类型无效', 400);
@@ -268,16 +344,17 @@ export function createOutbound(body, operatorId) {
   const items = validateItems(body.items || []);
   const db = getDb();
   const correctionRef = validateOutboundCorrectionRef(db, body);
+  const woLink = resolveWorkOrderLink(db, body, correctionRef);
 
-  db.exec('BEGIN');
-  try {
+  return runTx(db, inTransaction, () => {
     const orderNo = nextBizNo('OUT', 'OUT', 3);
     const result = db
       .prepare(
         `INSERT INTO outbound_orders (
           order_no, outbound_type, department, express_no, brand, warehouse_remark,
-          ref_inbound_order_id, ref_outbound_order_id, correction_type, status, operator_id
-        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 'draft', ?)`
+          ref_inbound_order_id, ref_outbound_order_id, correction_type, status, operator_id,
+          work_order_id, wo_issue_kind
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 'draft', ?, ?, ?)`
       )
       .run(
         orderNo,
@@ -288,7 +365,9 @@ export function createOutbound(body, operatorId) {
         correctionRef.refInboundOrderId,
         correctionRef.refOutboundOrderId,
         correctionRef.correctionType,
-        operatorId || null
+        operatorId || null,
+        woLink.workOrderId,
+        woLink.woIssueKind
       );
     const orderId = Number(result.lastInsertRowid);
     const insertItem = db.prepare(
@@ -310,12 +389,8 @@ export function createOutbound(body, operatorId) {
         it.remark
       );
     }
-    db.exec('COMMIT');
     return getOutbound(orderId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 export function updateOutbound(id, body) {
@@ -362,10 +437,9 @@ export function updateOutbound(id, body) {
   }
 }
 
-export function confirmOutbound(id, operatorId) {
+export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
   const db = getDb();
-  db.exec('BEGIN');
-  try {
+  return runTx(db, inTransaction, () => {
     const order = db.prepare('SELECT * FROM outbound_orders WHERE id = ?').get(Number(id));
     if (!order) throw new AppError('出库单不存在', 404);
     if (order.status !== 'draft') throw new AppError('单据已确认或不可确认', 400);
@@ -425,12 +499,58 @@ export function confirmOutbound(id, operatorId) {
        WHERE id = ?`
     ).run(operatorId || null, Number(id));
 
-    db.exec('COMMIT');
     return getOutbound(id);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+  });
+}
+
+export function createAndConfirmOutbound(body, operatorId, { inTransaction } = {}) {
+  return runTx(getDb(), inTransaction, () => {
+    const created = createOutbound(body, operatorId, { inTransaction: true });
+    return confirmOutbound(created.id, operatorId, { inTransaction: true });
+  });
+}
+
+export function listConfirmedProductionIssues(workOrderId) {
+  const rows = getDb()
+    .prepare(
+      `SELECT o.id AS outbound_order_id, o.order_no, o.wo_issue_kind, o.confirmed_at, o.created_at,
+              o.express_no, oi.id AS item_id, oi.material_id, oi.quantity,
+              m.material_code, m.material_name, m.spec, m.package
+       FROM outbound_orders o
+       JOIN outbound_items oi ON oi.outbound_order_id = o.id
+       JOIN materials m ON m.id = oi.material_id
+       WHERE o.work_order_id = ?
+         AND o.outbound_type = 'production'
+         AND o.status = 'confirmed'
+       ORDER BY o.confirmed_at ASC, o.id ASC, oi.id ASC`
+    )
+    .all(Number(workOrderId));
+  const lines = rows.map((r) => ({
+    id: r.item_id,
+    outboundOrderId: r.outbound_order_id,
+    outboundOrderNo: r.order_no,
+    issueKind: r.wo_issue_kind,
+    issueKindLabel: r.wo_issue_kind ? WO_ISSUE_KIND_LABEL[r.wo_issue_kind] || r.wo_issue_kind : null,
+    confirmedAt: r.confirmed_at || r.created_at,
+    expressNo: r.express_no || null,
+    materialId: r.material_id,
+    materialCode: r.material_code,
+    materialName: r.material_name,
+    spec: r.spec,
+    package: r.package,
+    quantity: Number(r.quantity) || 0,
+  }));
+  const summary = {
+    firstKitQty: 0,
+    replenishQty: 0,
+    totalQty: 0,
+  };
+  for (const line of lines) {
+    summary.totalQty += line.quantity;
+    if (line.issueKind === 'replenish') summary.replenishQty += line.quantity;
+    else summary.firstKitQty += line.quantity;
   }
+  return { list: lines, summary };
 }
 
 export function deleteOutbound(id) {
