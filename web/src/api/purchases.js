@@ -45,6 +45,13 @@ export function confirmPurchaseReceipt(id, receiptId, body = {}) {
   });
 }
 
+export function savePurchaseReceiptDraft(id, receiptId, body = {}) {
+  return request(`/api/purchases/${id}/receipts/${receiptId}`, {
+    method: 'PUT',
+    body: JSON.stringify(body || {}),
+  });
+}
+
 export function fetchPurchaseRequests(params = {}) {
   const q = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => {

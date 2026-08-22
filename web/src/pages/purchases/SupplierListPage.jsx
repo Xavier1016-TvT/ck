@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, Form, Input, Modal, Space, Switch, Typography, message } from 'antd';
 import Table from '../../components/StickyTable';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { useSearchParams } from 'react-router-dom';
 import { createSupplier, fetchSuppliers, updateSupplier } from '../../api/suppliers';
 import { useAuth } from '../../auth/AuthContext';
 
@@ -9,10 +10,11 @@ const { Title } = Typography;
 
 export default function SupplierListPage() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [loading, setLoading] = useState(false);
   const [list, setList] = useState([]);
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(() => searchParams.get('q') || '');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form] = Form.useForm();
@@ -31,6 +33,13 @@ export default function SupplierListPage() {
 
   useEffect(() => {
     load();
+    const urlQ = searchParams.get('q');
+    if (urlQ) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('q');
+      setSearchParams(next, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function openEdit(row) {

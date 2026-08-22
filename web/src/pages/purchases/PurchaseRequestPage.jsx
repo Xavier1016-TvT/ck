@@ -19,6 +19,7 @@ import {
   fetchPurchaseRequest,
   fetchPurchases,
 } from '../../api/purchases';
+import { openPurchaseQtyConfirm } from '../../components/OperationConfirmModal';
 import { fetchSuppliers } from '../../api/suppliers';
 import { useAuth } from '../../auth/AuthContext';
 import { formatAmount, lineAmount } from '../../utils/purchase';
@@ -178,12 +179,7 @@ export default function PurchaseRequestPage() {
   async function submitCreate() {
     const selected = items
       .filter((it) => it.selected && it.materialId && Number(it.quantity) > 0)
-      .map((it) => ({
-        materialId: it.materialId,
-        quantity: it.quantity,
-        unitPrice: it.unitPrice,
-        remark: it.lineRemark || undefined,
-      }));
+      .map((it) => ({ ...it }));
     if (!selected.length) {
       message.error('请勾选物料并填写本次采购数量');
       return;
@@ -191,6 +187,15 @@ export default function PurchaseRequestPage() {
     if (!supplierId && !String(supplierName || '').trim()) {
       message.error('请选择供应商');
       return;
+    }
+    for (const it of selected) {
+      const shortage = Number(it.remainingQty ?? it.qty) || 0;
+      const ok = await openPurchaseQtyConfirm({
+        materialCode: it.materialCode,
+        shortageQty: shortage,
+        purchaseQty: it.quantity,
+      });
+      if (!ok) return;
     }
     try {
       setSaving(true);
@@ -204,7 +209,12 @@ export default function PurchaseRequestPage() {
         workOrderId: req.workOrderId,
         requestId: req.id,
         sourceKind: 'production',
-        items: selected,
+        items: selected.map((it) => ({
+          materialId: it.materialId,
+          quantity: it.quantity,
+          unitPrice: it.unitPrice,
+          remark: it.lineRemark || undefined,
+        })),
       });
       message.success(`已建立采购单 ${po.orderNo}，请到详情确认采购。已开单物料会从需求里拿掉。`);
       await load();

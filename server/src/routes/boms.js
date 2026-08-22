@@ -44,7 +44,7 @@ router.post('/:id/reimport', authorize('admin', 'warehouse'), (req, res, next) =
     return ok(
       res,
       bomService.reimportBom(req.params.id, req.body || {}, req.user?.id),
-      '已生成新版本'
+      '已重新导入'
     );
   } catch (err) {
     return next(err);

@@ -18,7 +18,8 @@ import * as XLSX from 'xlsx';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Table from '../../components/StickyTable';
 import { createBom, deleteBom, fetchBoms, previewBomMatch, reimportBom } from '../../api/boms';
-import { createMaterial, fetchMaterials, suggestMaterialCode } from '../../api/materials';
+import { createMaterial, fetchMaterials, suggestMaterialCode, checkSimilarMaterial } from '../../api/materials';
+import { openMaterialDuplicateModal } from '../../components/MaterialDuplicateModal';
 import { fetchCategories } from '../../api/meta';
 import { fetchProducts } from '../../api/products';
 import { packOptionsForSubcategory } from '../../constants/materialCodePack';
@@ -313,13 +314,6 @@ function statusTag(status) {
   return <Tag color="red">未找到</Tag>;
 }
 
-function bumpBomVersion(version) {
-  const v = String(version || 'V1').trim() || 'V1';
-  const m = v.match(/^(.*?)(\d+)$/);
-  if (m) return `${m[1]}${Number(m[2]) + 1}`;
-  return `${v}-2`;
-}
-
 export default function BomListPage() {
   const { user } = useAuth();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
@@ -393,7 +387,6 @@ export default function BomListPage() {
   function openCreateImport() {
     setReimportTarget(null);
     form.resetFields();
-    form.setFieldsValue({ version: 'V1' });
     resetImportState();
     loadProducts();
     setOpen(true);
@@ -404,7 +397,6 @@ export default function BomListPage() {
     form.resetFields();
     form.setFieldsValue({
       bomName: row.bomName,
-      version: bumpBomVersion(row.version),
       productId: row.productId || undefined,
     });
     resetImportState();
@@ -569,11 +561,52 @@ export default function BomListPage() {
         });
         materialCode = sug.materialCode;
       }
+
+      let forceConfirm = false;
+      try {
+        const check = await checkSimilarMaterial({ ...values, excludeId: undefined });
+        const hasHit = (check.duplicates?.length || 0) + (check.similar?.length || 0) > 0;
+        if (hasHit) {
+          const choice = await openMaterialDuplicateModal({
+            matchLevel: check.duplicates?.length ? 'strong' : check.matchLevel || 'fuzzy',
+            duplicates: check.duplicates || [],
+            similar: check.similar || [],
+            input: check.input || values,
+          });
+          if (choice.action === 'modify') return;
+          if (choice.action === 'use') {
+            const picked = choice.material;
+            if (picked?.id) {
+              setMatchLines((prev) =>
+                prev.map((l) =>
+                  l.key === createLineKey
+                    ? {
+                        ...l,
+                        selectedMaterialId: picked.id,
+                        selectedMaterialCode: picked.materialCode,
+                        selectedSpec: picked.spec || values.spec || null,
+                        selectedPackage: picked.package || values.package || null,
+                        uiStatus: 'resolved',
+                        reselecting: false,
+                      }
+                    : l
+                )
+              );
+              setCreateOpen(false);
+              return;
+            }
+          }
+          forceConfirm = true;
+        }
+      } catch (checkErr) {
+        console.warn('check-similar failed', checkErr);
+      }
+
       const created = await createMaterial({
         ...values,
         materialName: values.subcategory,
         materialCode,
-        forceConfirm: true,
+        forceConfirm,
       });
       setMatchLines((prev) =>
         prev.map((l) =>
@@ -627,7 +660,6 @@ export default function BomListPage() {
       }));
       const payload = {
         bomName: meta.bomName,
-        version: meta.version,
         productId: meta.productId || undefined,
         remark: meta.remark,
         items,
@@ -640,7 +672,7 @@ export default function BomListPage() {
         : await createBom(payload);
       message.success(
         reimportTarget?.id
-          ? `已重新导入，旧版 ${reimportTarget.version} 已归档，当前 ${saved.version}`
+          ? '已重新导入，旧 BOM 已归档。已开的生产单仍用当时的快照。'
           : 'BOM 已保存，匹配关系已写入别名表'
       );
       setMatchOpen(false);
@@ -666,7 +698,7 @@ export default function BomListPage() {
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder="名称/版本/产品"
+          placeholder="名称/产品"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onPressEnter={() => {
@@ -712,7 +744,6 @@ export default function BomListPage() {
         }}
         columns={[
           { title: '名称', dataIndex: 'bomName' },
-          { title: '版本', dataIndex: 'version', width: 80 },
           {
             title: '录入日期',
             dataIndex: 'createdAt',
@@ -774,7 +805,7 @@ export default function BomListPage() {
       />
 
       <Modal
-        title={reimportTarget ? `重新导入 BOM — ${reimportTarget.bomName} / ${reimportTarget.version}` : '导入 BOM — 上传文件'}
+        title={reimportTarget ? `重新导入 BOM — ${reimportTarget.bomName}` : '导入 BOM — 上传文件'}
         open={open}
         onCancel={() => {
           setOpen(false);
@@ -804,16 +835,13 @@ export default function BomListPage() {
         ]}
       >
         <Form form={form} layout="vertical">
-          <Form.Item name="bomName" label="BOM 名称" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
           <Form.Item
-            name="version"
-            label="版本"
+            name="bomName"
+            label="BOM 名称"
             rules={[{ required: true }]}
             extra={
               reimportTarget
-                ? `重新导入会归档旧版 ${reimportTarget.version}，保存为这个新版本。已开的生产单仍用旧版快照。`
+                ? '重新导入会归档当前这份，另存一份。名称可改成带新版本的文件名（如 v0.6）。已开生产单仍用旧快照。'
                 : undefined
             }
           >
@@ -883,7 +911,7 @@ export default function BomListPage() {
             disabled={pendingCount > 0}
             onClick={confirmSaveBom}
           >
-            确认保存{reimportTarget ? '新版本' : ' BOM'}
+            确认保存{reimportTarget ? '新 BOM' : ' BOM'}
             {pendingCount ? `（剩 ${pendingCount} 行待处理）` : ''}
           </Button>,
         ]}

@@ -109,10 +109,10 @@ export function listBoms(query = {}) {
   const q = String(query.q || '').trim();
   if (q) {
     where.push(
-      `(b.bom_name LIKE ? OR b.version LIKE ? OR IFNULL(p.product_code,'') LIKE ? OR IFNULL(p.product_name,'') LIKE ?)`
+      `(b.bom_name LIKE ? OR IFNULL(p.product_code,'') LIKE ? OR IFNULL(p.product_name,'') LIKE ?)`
     );
     const like = `%${q}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like);
   }
   if (query.productId) {
     where.push('b.product_id = ?');
@@ -262,7 +262,7 @@ export function createBom(body, userId) {
   }
 }
 
-/** 重新导入：归档当前版，按新文件生成下一版本（已开生产单仍用旧版快照） */
+/** 重新导入：归档当前 BOM，另存一份（已开生产单仍用旧快照） */
 export function reimportBom(id, body, userId) {
   const current = getDb().prepare('SELECT * FROM boms WHERE id = ?').get(Number(id));
   if (!current) throw new AppError('BOM 不存在', 404);

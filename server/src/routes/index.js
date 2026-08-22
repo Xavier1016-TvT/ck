@@ -18,6 +18,8 @@ import suppliersRouter from './suppliers.js';
 import kitsRouter from './kits.js';
 import pendingStockRouter from './pendingStock.js';
 import dashboardRouter from './dashboard.js';
+import workbenchRouter from './workbench.js';
+import searchRouter from './search.js';
 
 const router = Router();
 
@@ -40,5 +42,7 @@ router.use('/suppliers', suppliersRouter);
 router.use('/kits', kitsRouter);
 router.use('/pending-stock', pendingStockRouter);
 router.use('/dashboard', dashboardRouter);
+router.use('/workbench', workbenchRouter);
+router.use('/search', searchRouter);
 
 export default router;

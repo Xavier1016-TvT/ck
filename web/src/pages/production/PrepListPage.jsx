@@ -30,6 +30,7 @@ import {
   transferWorkOrderLock,
   updatePrepList,
 } from '../../api/workOrders';
+import { openPurchaseQtyConfirm } from '../../components/OperationConfirmModal';
 import { fetchMaterialBatches } from '../../api/stock';
 import { fetchKit } from '../../api/kits';
 import { useAuth } from '../../auth/AuthContext';
@@ -369,14 +370,31 @@ export default function PrepListPage() {
   async function submitBuy() {
     const items = buyDraft
       .filter((r) => Number(r.qty) > 0)
-      .map((r) => ({ materialId: r.materialId, qty: r.qty, remark: r.remark }));
+      .map((r) => ({ materialId: r.materialId, qty: r.qty, remark: r.remark, _row: r }));
     if (!items.length) {
       message.error('请填写本次采购需求');
       return Promise.reject();
     }
+    for (const it of items) {
+      const r = it._row;
+      const shortage = Math.max(
+        0,
+        (Number(r.remainingNeed) || Number(r.bomQty) || 0) -
+          (Number(r.availableQty) || 0) -
+          (Number(r.lockedQty) || 0)
+      );
+      const ok = await openPurchaseQtyConfirm({
+        materialCode: r.materialCode,
+        shortageQty: shortage,
+        purchaseQty: it.qty,
+      });
+      if (!ok) return Promise.reject();
+    }
     try {
       setSaving(true);
-      const created = await submitPurchaseRequest(id, { items });
+      const created = await submitPurchaseRequest(id, {
+        items: items.map(({ materialId, qty, remark }) => ({ materialId, qty, remark })),
+      });
       message.success(`已提交采购需求 ${created.requestNo || ''}`.trim());
       setBuyOpen(false);
       await load();

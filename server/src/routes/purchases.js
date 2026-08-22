@@ -107,4 +107,16 @@ router.post('/:id/receipts/:receiptId/confirm', authorize('admin', 'warehouse'),
   }
 });
 
+router.put('/:id/receipts/:receiptId', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(
+      res,
+      purchaseService.saveReceiptDraft(req.params.id, req.params.receiptId, req.body || {}),
+      '已暂存'
+    );
+  } catch (err) {
+    return next(err);
+  }
+});
+
 export default router;

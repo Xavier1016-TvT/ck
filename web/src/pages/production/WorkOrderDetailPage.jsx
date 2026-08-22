@@ -560,7 +560,7 @@ export default function WorkOrderDetailPage() {
             columns={[
               { title: '名称', dataIndex: 'name' },
               { title: '单板编码', dataIndex: 'assemblyCode', width: 120, render: (v) => v || '-' },
-              { title: 'BOM', width: 160, render: (_, r) => (r.bomName ? `${r.bomName} ${r.bomVersion || ''}` : '-') },
+              { title: 'BOM', width: 160, render: (_, r) => r.bomName || '-' },
               { title: '需求数量', dataIndex: 'planQty', width: 100 },
               { title: '已贴回', dataIndex: 'returnedQty', width: 90 },
               { title: '待贴回', dataIndex: 'pendingReturnQty', width: 90 },

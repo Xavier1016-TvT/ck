@@ -516,7 +516,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
                   </Button>
                 ),
               },
-              { title: '版本', dataIndex: 'version', width: 72 },
               { title: '用量', dataIndex: 'quantity', width: 64 },
               {
                 title: '位号',

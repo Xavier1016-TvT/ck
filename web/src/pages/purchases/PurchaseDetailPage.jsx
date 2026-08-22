@@ -22,6 +22,7 @@ import {
 } from '../../api/purchases';
 import { useAuth } from '../../auth/AuthContext';
 import { formatAmount, isWarehouseShipTo, lineAmount, shipToLabel } from '../../utils/purchase';
+import { openOverReceiptConfirm } from '../../components/OperationConfirmModal';
 
 const { Title, Text } = Typography;
 
@@ -406,18 +407,34 @@ export default function PurchaseDetailPage() {
                 .map((it) => ({
                   purchaseItemId: it.id,
                   quantity: receiptQty[it.id],
+                  _line: it,
                 }))
                 .filter((it) => Number(it.quantity) > 0);
               if (!items.length) {
                 message.error('请填写至少一行本次到货数量');
                 return;
               }
+              for (const it of items) {
+                const line = it._line;
+                const qty = Number(it.quantity) || 0;
+                const pending = Number(line.pendingQty) || 0;
+                if (qty > pending + 1e-9) {
+                  const choice = await openOverReceiptConfirm({
+                    materialCode: line.materialCode,
+                    orderedQty: line.quantity,
+                    receivedQty: line.receivedQty,
+                    receiptQty: qty,
+                  });
+                  if (choice === false) return;
+                }
+              }
               try {
                 setPo(
                   await createPurchaseReceipt(id, {
                     deliveryNoteNo: values.deliveryNoteNo,
                     remark: values.remark,
-                    items,
+                    forceConfirm: true,
+                    items: items.map(({ purchaseItemId, quantity }) => ({ purchaseItemId, quantity })),
                   })
                 );
                 message.success(
@@ -457,8 +474,6 @@ export default function PurchaseDetailPage() {
                 render: (_, r) => (
                   <InputNumber
                     min={0}
-                    max={r.pendingQty}
-                    disabled={!(r.pendingQty > 0)}
                     value={receiptQty[r.id]}
                     onChange={(n) => setReceiptQty((prev) => ({ ...prev, [r.id]: n }))}
                     style={{ width: '100%' }}

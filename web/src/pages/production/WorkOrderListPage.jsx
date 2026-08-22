@@ -316,12 +316,12 @@ export default function WorkOrderListPage() {
             </>
           ) : (
             <>
-              <Form.Item name="bomId" label="BOM（不选则取单板最新有效版）">
+              <Form.Item name="bomId" label="BOM（不选则取该单板当前有效 BOM）">
                 <Select
                   allowClear
                   options={boms.map((b) => ({
                     value: b.id,
-                    label: `${b.bomName} / ${b.version}${
+                    label: `${b.bomName}${
                       b.createdAt ? `（${String(b.createdAt).slice(0, 10)}）` : ''
                     }`,
                   }))}

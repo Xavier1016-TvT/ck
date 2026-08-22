@@ -596,10 +596,30 @@ export function createReceipt(purchaseId, body = {}, userId) {
       throw new AppError(`第 ${idx + 1} 行到货数量必须大于 0`, 400);
     }
     if (quantity > purchaseItem.pendingQty + 1e-9) {
-      throw new AppError(
-        `${purchaseItem.materialCode} 待到货仅 ${purchaseItem.pendingQty}，不能超收`,
-        400
-      );
+      if (!body.forceConfirm) {
+        const receivedQty = Number(purchaseItem.receivedQty) || 0;
+        const orderedQty = Number(purchaseItem.quantity) || 0;
+        const totalAfter = receivedQty + quantity;
+        throw new AppError(
+          `${purchaseItem.materialCode} 本次到货 ${quantity} 超过待到货 ${purchaseItem.pendingQty}`,
+          409,
+          40910,
+          {
+            needConfirm: true,
+            overReceipt: {
+              materialId: purchaseItem.materialId,
+              materialCode: purchaseItem.materialCode,
+              purchaseItemId: purchaseItem.id,
+              orderedQty,
+              receivedQty,
+              pendingQty: purchaseItem.pendingQty,
+              receiptQty: quantity,
+              totalAfter,
+              overOrderedQty: Math.max(0, totalAfter - orderedQty),
+            },
+          }
+        );
+      }
     }
     return {
       purchaseItemId: purchaseItem.id,
@@ -654,6 +674,63 @@ export function createReceipt(purchaseId, body = {}, userId) {
   return getPurchase(purchaseId);
 }
 
+export function saveReceiptDraft(purchaseId, receiptId, body = {}) {
+  const order = getPurchase(purchaseId);
+  if (order.cancelled) throw new AppError('采购已取消', 400);
+  const db = getDb();
+  const receipt = db
+    .prepare('SELECT * FROM purchase_receipts WHERE id = ? AND purchase_order_id = ?')
+    .get(Number(receiptId), Number(purchaseId));
+  if (!receipt) throw new AppError('到货记录不存在', 404);
+  if (receipt.status !== 'draft') throw new AppError('该到货已确认，不能修改', 400);
+
+  const items = db
+    .prepare('SELECT * FROM purchase_receipt_items WHERE receipt_id = ?')
+    .all(Number(receiptId));
+  const patchById = Object.fromEntries(
+    (Array.isArray(body.items) ? body.items : []).map((it) => [
+      Number(it.receiptItemId || it.id),
+      it,
+    ])
+  );
+
+  return runTx(db, false, () => {
+    if (body.deliveryNoteNo !== undefined) {
+      db.prepare(
+        `UPDATE purchase_receipts SET delivery_note_no = ?, updated_at=datetime('now','localtime') WHERE id = ?`
+      ).run(String(body.deliveryNoteNo || '').trim() || null, Number(receiptId));
+    }
+    for (const it of items) {
+      const patch = patchById[it.id] || {};
+      if (patch.materialId != null && Number(patch.materialId) !== Number(it.material_id)) {
+        throw new AppError('当前物料与采购明细不一致', 400, 40301);
+      }
+      const qty =
+        patch.quantity != null && patch.quantity !== '' ? Number(patch.quantity) : Number(it.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new AppError('到货数量必须大于 0', 400);
+      }
+      const brand =
+        patch.brand !== undefined
+          ? patch.brand
+            ? String(patch.brand).trim()
+            : null
+          : it.brand;
+      const remark =
+        patch.remark !== undefined
+          ? patch.remark
+            ? String(patch.remark).trim()
+            : null
+          : it.remark;
+      db.prepare(
+        `UPDATE purchase_receipt_items SET quantity = ?, brand = ?, remark = ? WHERE id = ?`
+      ).run(qty, brand, remark, it.id);
+    }
+    syncReceivedFromReceipts(db, purchaseId);
+    return getPurchase(purchaseId);
+  });
+}
+
 export function confirmReceipt(purchaseId, receiptId, userId, body = {}) {
   const order = getPurchase(purchaseId);
   if (order.cancelled) throw new AppError('采购已取消', 400);
@@ -685,8 +762,44 @@ export function confirmReceipt(purchaseId, receiptId, userId, body = {}) {
         `UPDATE purchase_receipts SET delivery_note_no = ?, updated_at=datetime('now','localtime') WHERE id = ?`
       ).run(nextDeliveryNote, Number(receiptId));
     }
-    const inboundItems = items.map((it) => {
+
+    const poItemById = Object.fromEntries(order.items.map((it) => [it.id, it]));
+    const inboundItems = [];
+
+    for (const it of items) {
       const patch = patchById[it.id] || {};
+      if (patch.materialId != null && Number(patch.materialId) !== Number(it.material_id)) {
+        throw new AppError('当前物料与采购明细不一致', 400, 40301);
+      }
+      const qty =
+        patch.quantity != null && patch.quantity !== '' ? Number(patch.quantity) : Number(it.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        throw new AppError('入库数量必须大于 0', 400);
+      }
+      const poLine = poItemById[it.purchase_item_id] || null;
+      const orderedQty = poLine ? Number(poLine.quantity) || 0 : 0;
+      const receivedBefore = poLine ? Number(poLine.receivedQty) || 0 : 0;
+      const oldReceiptQty = Number(it.quantity) || 0;
+      const totalAfter = receivedBefore - oldReceiptQty + qty;
+      if (totalAfter > orderedQty + 1e-9 && !body.forceConfirm) {
+        throw new AppError(
+          `${poLine?.materialCode || it.material_id} 入库 ${qty} 将超采购数量 ${orderedQty}`,
+          409,
+          40910,
+          {
+            needConfirm: true,
+            overReceipt: {
+              materialCode: poLine?.materialCode,
+              orderedQty,
+              receivedQty: receivedBefore,
+              receiptQty: qty,
+              totalAfter,
+              overOrderedQty: Math.max(0, totalAfter - orderedQty),
+            },
+          }
+        );
+      }
+
       const brand =
         patch.brand !== undefined
           ? patch.brand
@@ -702,21 +815,26 @@ export function confirmReceipt(purchaseId, receiptId, userId, body = {}) {
       const locationRemark = patch.locationRemark
         ? String(patch.locationRemark).trim()
         : null;
-      db.prepare(`UPDATE purchase_receipt_items SET brand = ?, remark = ? WHERE id = ?`).run(
+
+      db.prepare(`UPDATE purchase_receipt_items SET quantity = ?, brand = ?, remark = ? WHERE id = ?`).run(
+        qty,
         brand,
         remark,
         it.id
       );
-      return {
+
+      inboundItems.push({
         materialId: it.material_id,
-        quantity: it.quantity,
+        quantity: qty,
         supplierName: order.supplierName,
         brand,
         locationRemark,
         expressNo: nextDeliveryNote,
         remark: remark || order.orderNo,
-      };
-    });
+      });
+    }
+
+    syncReceivedFromReceipts(db, purchaseId);
 
     const inbound = inboundService.createInbound(
       {
@@ -830,7 +948,9 @@ export function listPurchasePending(query = {}) {
               r.ship_to AS receipt_ship_to, r.delivery_note_no,
               po.id AS purchase_order_id, po.order_no, po.supplier_name, po.ship_to,
               wo.order_no AS work_order_no,
-              ri.id AS receipt_item_id, ri.quantity AS pending_qty, ri.brand, ri.remark AS item_remark,
+              ri.id AS receipt_item_id, ri.quantity AS pending_qty, ri.purchase_item_id,
+              pi.quantity AS ordered_qty, IFNULL(pi.received_qty, 0) AS po_received_qty,
+              ri.brand, ri.remark AS item_remark,
               IFNULL(ri.brand, pi.brand) AS brand_fallback, pi.remark AS purchase_item_remark,
               m.id AS material_id, m.material_code, m.material_name, m.spec, m.package, m.unit,
               IFNULL(inv.quantity, 0) AS stock_qty
@@ -877,6 +997,7 @@ export function listPurchasePending(query = {}) {
     rec.pendingQty += Number(r.pending_qty) || 0;
     rec.items.push({
       id: r.receipt_item_id,
+      purchaseItemId: r.purchase_item_id,
       materialId: r.material_id,
       materialCode: r.material_code,
       materialName: r.material_name,
@@ -884,6 +1005,8 @@ export function listPurchasePending(query = {}) {
       package: r.package,
       unit: r.unit,
       pendingQty: r.pending_qty,
+      orderedQty: Number(r.ordered_qty) || 0,
+      poReceivedQty: Number(r.po_received_qty) || 0,
       stockQty: r.stock_qty,
       brand: r.brand_fallback || r.brand || null,
       remark: r.item_remark || r.purchase_item_remark || null,

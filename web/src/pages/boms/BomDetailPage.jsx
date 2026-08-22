@@ -24,7 +24,6 @@ export default function BomDetailPage() {
       setBom(data);
       form.setFieldsValue({
         bomName: data.bomName,
-        version: data.version,
         productId: data.productId || undefined,
         remark: data.remark,
       });
@@ -54,7 +53,6 @@ export default function BomDetailPage() {
                   reimport: {
                     id: bom.id,
                     bomName: bom.bomName,
-                    version: bom.version,
                     productId: bom.productId,
                   },
                 },
@@ -65,7 +63,7 @@ export default function BomDetailPage() {
           </Button>
         ) : null}
         <Title level={3} style={{ margin: 0 }}>
-          {bom.bomName} / {bom.version}
+          {bom.bomName}
         </Title>
         {bom.status === 'active' ? <Tag color="green">有效</Tag> : <Tag>归档</Tag>}
       </Space>
@@ -103,9 +101,6 @@ export default function BomDetailPage() {
           >
             <Form.Item name="bomName" label="名称">
               <Input />
-            </Form.Item>
-            <Form.Item name="version" label="版本">
-              <Input style={{ width: 100 }} />
             </Form.Item>
             <Form.Item
               name="productId"

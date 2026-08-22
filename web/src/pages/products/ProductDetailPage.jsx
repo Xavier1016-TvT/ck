@@ -267,7 +267,7 @@ export default function ProductDetailPage() {
                   onChange={setBindBomId}
                   options={unboundBoms.map((b) => ({
                     value: b.id,
-                    label: `${b.bomName} / ${b.version}`,
+                    label: b.bomName,
                   }))}
                 />
                 <Button
@@ -298,7 +298,6 @@ export default function ProductDetailPage() {
             locale={{ emptyText: '暂无关联 BOM，请在 BOM 资料中导入并绑定本单板' }}
             columns={[
               { title: 'BOM 名称', dataIndex: 'bomName' },
-              { title: '版本', dataIndex: 'version', width: 80 },
               {
                 title: '录入日期',
                 dataIndex: 'createdAt',

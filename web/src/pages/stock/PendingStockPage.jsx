@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, Input, Space, Tag, Typography, message } from 'antd';
+import { Button, Card, Input, InputNumber, Space, Tag, Typography, message } from 'antd';
 import Table from '../../components/StickyTable';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { fetchPendingStock } from '../../api/pendingStock';
-import { confirmPurchaseReceipt } from '../../api/purchases';
+import { confirmPurchaseReceipt, savePurchaseReceiptDraft } from '../../api/purchases';
+import {
+  openOverReceiptInboundConfirm,
+  openUnderReceiptInboundConfirm,
+} from '../../components/OperationConfirmModal';
+import { stockShipment } from '../../api/workOrders';
 import { useAuth } from '../../auth/AuthContext';
 import LocationRemarkInput from '../../components/LocationRemarkInput';
 
@@ -17,13 +22,15 @@ const TYPE_META = {
   },
   production: {
     title: '生产待入库',
-    hint: '贴回未转入库的成品（按产品成品 PCBA 库存编码）。不改现有库存账，只作提前查看。',
+    hint: '批量贴回或订单里登记贴回后会出现在这里。按单板的成品 PCBA 编码入库，和贴回记录是同一笔。',
   },
 };
 
 function toDraftItems(items) {
   return (items || []).map((it) => ({
     ...it,
+    quantity: Number(it.pendingQty) || 0,
+    registeredQty: Number(it.pendingQty) || 0,
     brand: it.brand || '',
     remark: it.remark || '',
     locationRemark: it.locationRemark || '',
@@ -93,19 +100,78 @@ export default function PendingStockPage() {
     }));
   }
 
-  async function confirmInbound(row) {
+  async function buildConfirmPayload(row) {
     const items = drafts[row.receiptId] || toDraftItems(row.items);
+    let forceConfirm = false;
+    for (const it of items) {
+      const qty = Number(it.quantity) || 0;
+      const ordered = Number(it.orderedQty) || 0;
+      const registered = Number(it.registeredQty ?? it.pendingQty) || 0;
+      const receivedBefore = Number(it.poReceivedQty) || 0;
+      const totalAfter = receivedBefore - registered + qty;
+      if (totalAfter > ordered + 1e-9) {
+        const over = Math.round((totalAfter - ordered) * 1000) / 1000;
+        const choice = await openOverReceiptInboundConfirm({
+          materialCode: it.materialCode,
+          orderedQty: ordered,
+          receiptQty: qty,
+          overQty: over,
+        });
+        if (choice === 'edit') return null;
+        if (choice === 'draft') {
+          await saveDraft(row, items);
+          return null;
+        }
+        forceConfirm = true;
+      } else if (qty + 1e-9 < registered) {
+        const choice = await openUnderReceiptInboundConfirm({
+          materialCode: it.materialCode,
+          orderedQty: ordered,
+          receiptQty: qty,
+          registeredQty: registered,
+        });
+        if (choice === 'edit') return null;
+        if (choice === 'draft') {
+          await saveDraft(row, items);
+          return null;
+        }
+      }
+    }
+    return {
+      forceConfirm,
+      deliveryNoteNo: noteDrafts[row.receiptId] ?? row.deliveryNoteNo ?? '',
+      items: items.map((it) => ({
+        receiptItemId: it.id,
+        quantity: it.quantity,
+        brand: it.brand,
+        remark: it.remark,
+        locationRemark: it.locationRemark,
+        materialId: it.materialId,
+      })),
+    };
+  }
+
+  async function saveDraft(row, items) {
+    await savePurchaseReceiptDraft(row.purchaseOrderId, row.receiptId, {
+      deliveryNoteNo: noteDrafts[row.receiptId] ?? row.deliveryNoteNo ?? '',
+      items: (items || drafts[row.receiptId] || []).map((it) => ({
+        receiptItemId: it.id,
+        quantity: it.quantity,
+        brand: it.brand,
+        remark: it.remark,
+        materialId: it.materialId,
+      })),
+    });
+    message.success('已暂存核对数量');
+    await load();
+  }
+
+  async function confirmInbound(row) {
+    const payload = await buildConfirmPayload(row);
+    if (!payload) return;
     try {
       setConfirming(row.receiptId);
-      await confirmPurchaseReceipt(row.purchaseOrderId, row.receiptId, {
-        deliveryNoteNo: noteDrafts[row.receiptId] ?? row.deliveryNoteNo ?? '',
-        items: items.map((it) => ({
-          receiptItemId: it.id,
-          brand: it.brand,
-          remark: it.remark,
-          locationRemark: it.locationRemark,
-        })),
-      });
+      await confirmPurchaseReceipt(row.purchaseOrderId, row.receiptId, payload);
       message.success('已确认入库');
       setCheckingId(null);
       setDrafts((prev) => {
@@ -127,12 +193,60 @@ export default function PendingStockPage() {
   }
 
   const productionColumns = [
-    { title: '编码', dataIndex: 'materialCode', width: 140 },
-    { title: '型号', dataIndex: 'spec' },
-    { title: '规格封装', dataIndex: 'package', render: (v) => v || '-' },
-    { title: '当前库存', dataIndex: 'stockQty', width: 100 },
-    { title: '待入库数量', dataIndex: 'pendingQty', width: 110 },
-    { title: '关联生产单', dataIndex: 'workOrderNos' },
+    {
+      title: '生产单',
+      dataIndex: 'orderNo',
+      width: 150,
+      render: (v, r) => (
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate(`/production/${r.workOrderId}`)}>
+          {v}
+        </Button>
+      ),
+    },
+    {
+      title: '产品',
+      render: (_, r) => r.productName || r.productCode || '-',
+    },
+    {
+      title: '单板',
+      width: 160,
+      ellipsis: true,
+      render: (_, r) => r.assemblyName || r.assemblyCode || '整单',
+    },
+    { title: '成品编码', dataIndex: 'materialCode', width: 140, render: (v) => v || <Text type="warning">未生成</Text> },
+    { title: '型号', dataIndex: 'spec', ellipsis: true, render: (v) => v || '-' },
+    { title: '待入库', dataIndex: 'pendingQty', width: 90 },
+    { title: '日期', dataIndex: 'shipDate', width: 110, render: (v) => (v ? String(v).slice(0, 10) : '-') },
+    ...(canConfirm
+      ? [
+          {
+            title: '入库',
+            width: 110,
+            render: (_, r) => (
+              <Button
+                type="link"
+                disabled={!r.canStock}
+                loading={confirming === r.shipmentId}
+                title={r.canStock ? '' : '请先打开单板档案保存一次，生成成品 PCBA 编码'}
+                onClick={async () => {
+                  try {
+                    setConfirming(r.shipmentId);
+                    await stockShipment(r.workOrderId, r.shipmentId);
+                    message.success('成品已入库');
+                    await load();
+                  } catch (e) {
+                    message.error(e.message || '入库失败');
+                  } finally {
+                    setConfirming(null);
+                  }
+                }}
+              >
+                转入库
+              </Button>
+            ),
+          },
+        ]
+      : []),
   ];
 
   function purchaseColumns(row, checking) {
@@ -141,7 +255,23 @@ export default function PendingStockPage() {
       { title: '名称', dataIndex: 'materialName', ellipsis: true, render: (v) => v || '-' },
       { title: '型号', dataIndex: 'spec', ellipsis: true, render: (v) => v || '-' },
       { title: '规格', dataIndex: 'package', width: 110, ellipsis: true, render: (v) => v || '-' },
-      { title: '数量', dataIndex: 'pendingQty', width: 80 },
+      {
+        title: '数量',
+        dataIndex: 'quantity',
+        width: checking ? 110 : 80,
+        render: (v, r) =>
+          checking ? (
+            <InputNumber
+              min={0}
+              size="small"
+              value={v}
+              onChange={(n) => patchDraft(row.receiptId, r.id, { quantity: n })}
+              style={{ width: '100%' }}
+            />
+          ) : (
+            Number(r.pendingQty) || 0
+          ),
+      },
     ];
     if (!checking) return cols;
     return [
@@ -193,7 +323,7 @@ export default function PendingStockPage() {
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
           allowClear
-          placeholder={type === 'purchase' ? '快递单/采购单/编码/型号' : '料号/型号'}
+          placeholder={type === 'purchase' ? '快递单/采购单/编码/型号' : '生产单/产品/单板/编码'}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onPressEnter={load}
@@ -205,7 +335,9 @@ export default function PendingStockPage() {
         <Button icon={<ReloadOutlined />} onClick={load}>
           刷新
         </Button>
-        <Tag color={type === 'purchase' ? 'blue' : 'orange'}>共 {count} 单</Tag>
+        <Tag color={type === 'purchase' ? 'blue' : 'orange'}>
+          共 {count} {type === 'purchase' ? '单' : '笔'}
+        </Tag>
       </Space>
 
       {type === 'purchase' ? (
@@ -238,6 +370,7 @@ export default function PendingStockPage() {
                     checking ? (
                       <Space>
                         <Button onClick={() => setCheckingId(null)}>取消</Button>
+                        <Button onClick={() => saveDraft(row, drafts[row.receiptId])}>暂存</Button>
                         <Button
                           type="primary"
                           loading={confirming === row.receiptId}
@@ -286,10 +419,11 @@ export default function PendingStockPage() {
         )
       ) : (
         <Table
-          rowKey={(r) => `${r.type}-${r.materialId}`}
+          rowKey="shipmentId"
           loading={loading}
           dataSource={list}
           pagination={false}
+          locale={{ emptyText: '没有待入库的贴回。批量贴回提交后会出现在这里。' }}
           columns={productionColumns}
         />
       )}

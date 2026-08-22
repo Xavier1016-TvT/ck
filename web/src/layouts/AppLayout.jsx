@@ -26,6 +26,7 @@ import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { PAGE_HEADER_HEIGHT } from '../constants/layout';
+import GlobalSearch from '../components/GlobalSearch';
 
 const { Header, Sider, Content } = Layout;
 const { Text } = Typography;
@@ -343,6 +344,9 @@ export default function AppLayout() {
               返回上一步
             </Button>
           </Space>
+          <div className="app-header-search">
+            <GlobalSearch />
+          </div>
           <Space>
             <Text>
               {user?.displayName || user?.username}

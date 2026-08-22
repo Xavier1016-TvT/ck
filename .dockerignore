@@ -1,0 +1,19 @@
+# 只上传构建需要的代码，不要把本地库和临时文件打进镜像
+.git
+.gitignore
+**/node_modules
+**/dist
+**/dist-ssr
+**/.env
+**/data
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.db-journal
+**/uploads
+tmp-*
+**/*.log
+**/.DS_Store
+.idea
+.vscode
+.cursor
