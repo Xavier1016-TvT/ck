@@ -5,6 +5,36 @@ export const DUE_SOON_DAYS = 7;
 export const DUE_PROGRESS_MIN_RATE = 0.3;
 export const ATTENTION_PREVIEW_PER_DOMAIN = 3;
 
+/** 最近动态条数（日常有价值事件，不强行凑数） */
+export const RECENT_ACTIVITY_LIMIT = 15;
+export const RECENT_ACTIVITY_FETCH_EACH = 12;
+
+/** 生产订单跟踪默认条数 */
+export const ACTIVE_ORDERS_LIMIT = 30;
+
+export const WO_TRACK_FILTER = {
+  active: 'active', // 未下单 + 生产中
+  draft: 'draft',
+  in_production: 'in_production',
+  closed: 'closed',
+  aborted: 'aborted',
+  all: 'all',
+};
+
+export const ACTIVITY_TYPE = {
+  inbound: 'inbound',
+  outbound: 'outbound',
+  production_return: 'production_return',
+  purchase_receipt: 'purchase_receipt',
+};
+
+export const ACTIVITY_TYPE_LABEL = {
+  inbound: '入库',
+  outbound: '出库',
+  production_return: '生产贴回',
+  purchase_receipt: '采购到货',
+};
+
 export const ATTENTION_DOMAIN = {
   production: 'production',
   purchase: 'purchase',

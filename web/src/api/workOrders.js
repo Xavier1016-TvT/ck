@@ -196,6 +196,10 @@ export function recalcPrepList(id) {
   return request(`/api/work-orders/${id}/prep-list/recalc`, { method: 'POST', body: '{}' });
 }
 
+export function resyncBomFromLatest(id) {
+  return request(`/api/work-orders/${id}/resync-bom`, { method: 'POST', body: '{}' });
+}
+
 export function markPrepListPrinted(id) {
   return request(`/api/work-orders/${id}/prep-list/print`, { method: 'POST', body: '{}' });
 }

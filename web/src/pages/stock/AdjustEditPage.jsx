@@ -4,7 +4,6 @@ import {
   Form,
   Input,
   InputNumber,
-  Popconfirm,
   Select,
   Space,
   Typography,
@@ -23,6 +22,7 @@ import {
   updateAdjust,
 } from '../../api/stock';
 import { useAuth } from '../../auth/AuthContext';
+import { openStockSimilarAlert } from '../../components/SimilarMaterialAlert';
 
 const { Title } = Typography;
 
@@ -71,8 +71,10 @@ export default function AdjustEditPage() {
             key: idx + 1,
             materialId: it.materialId,
             materialCode: it.materialCode || '',
+            materialName: it.materialName || '',
             spec: it.spec || '',
             package: it.package || '',
+            brand: it.brand || '',
             bookQuantity: it.bookQuantity,
             actualQuantity: it.actualQuantity,
             locationRemark: it.locationRemark || '',
@@ -102,6 +104,8 @@ export default function AdjustEditPage() {
       materialCode: material?.materialCode || '',
       spec: material?.spec || '',
       package: material?.package || '',
+      brand: material?.brand || '',
+      materialName: material?.materialName || material?.subcategory || '',
       bookQuantity: book,
       actualQuantity: book,
     };
@@ -113,6 +117,19 @@ export default function AdjustEditPage() {
     if (!items.length || items.some((it) => !it.materialId)) {
       message.warning('请完善明细');
       return;
+    }
+    if (andConfirm) {
+      const ok = await openStockSimilarAlert({
+        items: items.map((it) => ({
+          materialId: it.materialId,
+          materialCode: it.materialCode,
+          materialName: it.materialName,
+          spec: it.spec,
+          package: it.package,
+          brand: it.brand,
+        })),
+      });
+      if (!ok) return;
     }
     const payload = {
       ...values,
@@ -290,11 +307,9 @@ export default function AdjustEditPage() {
               <Button loading={saving} onClick={() => save(false)}>
                 保存草稿
               </Button>
-              <Popconfirm title="确认后按实盘调整库存？" onConfirm={() => save(true)}>
-                <Button type="primary" loading={saving}>
-                  确认调整
-                </Button>
-              </Popconfirm>
+              <Button type="primary" loading={saving} onClick={() => save(true)}>
+                确认调整
+              </Button>
             </>
           ) : null}
         </Space>

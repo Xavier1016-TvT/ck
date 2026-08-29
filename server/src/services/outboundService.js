@@ -1,7 +1,7 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
-import { applyOutbound, getInventoryQty, listAllocsByOutboundItemIds } from './inventoryService.js';
+import { applyOutbound, getInventoryQty, listAllocsByOutboundItemIds, listBatchesByMaterial } from './inventoryService.js';
 import {
   loadCorrectionsForOutbound,
   optionalItemRefId,
@@ -123,6 +123,20 @@ function mapOrder(row, items = [], allocsByItemId = {}, extras = {}) {
       batchAllocs: allocsByItemId[it.id] || [],
     })),
   };
+}
+
+function batchMatchForOutboundItem(it) {
+  if (it.batch_id) return {};
+  const brand = String(it.brand || '').trim();
+  if (brand && brand !== '0') {
+    return { inboundBrandMatch: brand };
+  }
+  const remark = String(it.remark || '').trim();
+  if (remark === '默认') return { inboundRemarkMatch: 'default' };
+  if (!remark || remark === '0') return {};
+  const batches = listBatchesByMaterial(it.material_id);
+  const hit = (batches || []).some((b) => String(b.inboundRemark || '').trim() === remark);
+  return hit ? { inboundRemarkMatch: remark } : {};
 }
 
 function loadItems(orderId) {
@@ -478,6 +492,7 @@ export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
     }
 
     for (const it of items) {
+      const match = batchMatchForOutboundItem(it);
       applyOutbound({
         materialId: it.material_id,
         quantity: it.quantity,
@@ -489,6 +504,8 @@ export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
         operatorId,
         remark: it.remark,
         txnType: 'outbound',
+        inboundRemarkMatch: match.inboundRemarkMatch,
+        inboundBrandMatch: match.inboundBrandMatch,
       });
     }
 

@@ -64,6 +64,35 @@ function migrateSchema() {
       db.exec(`ALTER TABLE material_knowledge ADD COLUMN image_path TEXT`);
       console.log('[db] 已迁移: material_knowledge.image_path');
     }
+    if (!knCols.includes('extra_images')) {
+      db.exec(`ALTER TABLE material_knowledge ADD COLUMN extra_images TEXT`);
+      console.log('[db] 已迁移: material_knowledge.extra_images');
+    }
+  }
+
+  if (tableExists(db, 'product_knowledge')) {
+    const pkCols = db.prepare(`PRAGMA table_info(product_knowledge)`).all().map((c) => c.name);
+    if (!pkCols.includes('extra_images')) {
+      db.exec(`ALTER TABLE product_knowledge ADD COLUMN extra_images TEXT`);
+      console.log('[db] 已迁移: product_knowledge.extra_images');
+    }
+  }
+
+  if (!tableExists(db, 'material_confusion_relations')) {
+    db.exec(`
+CREATE TABLE material_confusion_relations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  material_id INTEGER NOT NULL,
+  related_material_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'confused' CHECK (status IN ('confused', 'ignored')),
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  CHECK (material_id < related_material_id),
+  UNIQUE (material_id, related_material_id)
+);
+CREATE INDEX IF NOT EXISTS idx_confusion_related ON material_confusion_relations(related_material_id);
+    `);
+    console.log('[db] 已迁移: material_confusion_relations');
   }
 
   const inboundItemCols = db.prepare(`PRAGMA table_info(inbound_items)`).all().map((c) => c.name);
@@ -312,6 +341,72 @@ function migrateSchema() {
   migratePurchaseRequestModule(db);
   migratePurchaseFlowColumns(db);
   migrateBomDnpColumn(db);
+  migrateFerriteBeadCategory(db);
+}
+
+/** 无源：10 颗磁珠从「滤波器」PF 迁到新子类「磁珠」PZ，BOM/配料等存档编码一并改 */
+function migrateFerriteBeadCategory(db) {
+  const beads = db
+    .prepare(
+      `SELECT id, material_code FROM materials
+       WHERE category = 'passive'
+         AND subcategory = '滤波器'
+         AND TRIM(IFNULL(material_name, '')) = '磁珠'
+       ORDER BY material_code`
+    )
+    .all();
+  if (!beads.length) return;
+
+  const clash = db
+    .prepare(
+      `SELECT material_code AS code FROM materials
+       WHERE material_code LIKE 'PZ%' COLLATE NOCASE
+       LIMIT 1`
+    )
+    .get();
+  if (clash) {
+    console.warn(`[db] 磁珠迁移跳过：已存在 ${clash.code}，请手工处理滤波器下的磁珠`);
+    return;
+  }
+
+  const codeTables = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+    .all()
+    .map((r) => r.name)
+    .filter((name) => {
+      if (name === 'materials') return false;
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return false;
+      return columnNames(db, name).includes('material_code');
+    });
+
+  db.exec('BEGIN');
+  try {
+    beads.forEach((row, idx) => {
+      const newCode = `PZ${String(idx + 1).padStart(4, '0')}`;
+      db.prepare(
+        `UPDATE materials
+         SET material_code = ?, subcategory = '磁珠', updated_at = datetime('now', 'localtime')
+         WHERE id = ?`
+      ).run(newCode, row.id);
+      for (const table of codeTables) {
+        const cols = columnNames(db, table);
+        if (cols.includes('material_id')) {
+          db.prepare(`UPDATE "${table}" SET material_code = ? WHERE material_id = ?`).run(newCode, row.id);
+        }
+        db.prepare(`UPDATE "${table}" SET material_code = ? WHERE material_code = ?`).run(
+          newCode,
+          row.material_code
+        );
+      }
+    });
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  console.log(
+    `[db] 已将 ${beads.length} 颗磁珠从滤波器改为磁珠并重编码 ${beads[0].material_code}… → PZ0001…PZ${String(beads.length).padStart(4, '0')}`
+  );
 }
 
 /** 机电器件：子类归并到 按键开关/继电器/蜂鸣器/保险丝（不改编码） */
@@ -961,6 +1056,50 @@ CREATE INDEX IF NOT EXISTS idx_wo_factory_send_item_sources_item ON work_order_f
       .run();
     if (n.changes) console.log(`[db] 已回填送厂来源: ${n.changes} 行`);
   }
+
+  migrateProductKindSemi(db);
+}
+
+/** 产品类型增加半成品；旧库 CHECK 只允许 assembly/project 时重建表 */
+function migrateProductKindSemi(db) {
+  if (!tableExists(db, 'products')) return;
+  const createSql =
+    db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='products'`).get()?.sql ||
+    '';
+  if (createSql.includes("'semi'")) return;
+  if (!createSql.includes("kind IN ('assembly', 'project')")) return;
+
+  const cols = columnNames(db, 'products');
+  const colList = cols.map((c) => `"${c}"`).join(', ');
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec(`
+CREATE TABLE products_kind_mig (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_code TEXT NOT NULL UNIQUE,
+  category TEXT,
+  product_name TEXT NOT NULL,
+  model TEXT,
+  spec TEXT,
+  package TEXT,
+  unit TEXT NOT NULL DEFAULT 'PCS',
+  brand TEXT,
+  material_id INTEGER,
+  stock_material_id INTEGER,
+  kind TEXT NOT NULL DEFAULT 'assembly' CHECK (kind IN ('assembly', 'semi', 'project')),
+  remark TEXT,
+  status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  FOREIGN KEY (material_id) REFERENCES materials(id),
+  FOREIGN KEY (stock_material_id) REFERENCES materials(id)
+);
+`);
+  db.exec(`INSERT INTO products_kind_mig (${colList}) SELECT ${colList} FROM products`);
+  db.exec('DROP TABLE products');
+  db.exec('ALTER TABLE products_kind_mig RENAME TO products');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_products_name ON products(product_name)');
+  db.exec('PRAGMA foreign_keys = ON');
+  console.log('[db] 已迁移: products.kind 支持半成品');
 }
 
 /** 产品：material_id = PCB 空板；stock_material_id = 成品 PCBA（贴回入库） */
@@ -1060,6 +1199,7 @@ CREATE TABLE IF NOT EXISTS material_knowledge (
   applications TEXT,
   pack_qty TEXT,
   image_path TEXT,
+  extra_images TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
 );

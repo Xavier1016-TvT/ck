@@ -31,6 +31,7 @@ import {
   fetchPurchaseProgress,
   fetchWorkOrder,
   generatePrepList,
+  resyncBomFromLatest,
   setPurchaseArrived,
   startProduction,
   stockShipment,
@@ -121,7 +122,7 @@ export default function WorkOrderDetailPage() {
 
   useEffect(() => {
     load();
-    fetchProducts({ kind: 'assembly', page: 1, pageSize: 200 })
+    fetchProducts({ kind: 'board', page: 1, pageSize: 200 })
       .then((d) => setAssemblies(d.list || []))
       .catch(() => {});
   }, [id]);
@@ -142,6 +143,19 @@ export default function WorkOrderDetailPage() {
       navigate(`/production/${id}/prep`);
     } catch (e) {
       message.error(e.message || '无法打开备料表');
+    }
+  }
+
+  async function syncLatestBom() {
+    try {
+      const data = await resyncBomFromLatest(id);
+      message.success('已从最新 BOM 同步到本生产单');
+      await load();
+      if (data?.needReconfirm || data?.demandChanges?.length) {
+        message.info('备料需求已变，请打开备料表核对实际寄送');
+      }
+    } catch (e) {
+      message.error(e.message || '同步失败');
     }
   }
 
@@ -617,6 +631,19 @@ export default function WorkOrderDetailPage() {
               {prepList ? (prepList.status === 'done' ? '打开补料' : '打开备料表') : '生成备料表'}
             </Button>
           ) : null}
+          {canEdit &&
+          wo.cockpitStatus !== 'closed' &&
+          wo.cockpitStatus !== 'aborted' &&
+          prepList?.status !== 'done' ? (
+            <Popconfirm
+              title="从最新 BOM 同步到本生产单？"
+              description="会重建本单物料需求。已填的实际寄送数量和备注会保留，请同步后打开备料表核对。"
+              onConfirm={syncLatestBom}
+              okText="同步"
+            >
+              <Button>从最新 BOM 同步</Button>
+            </Popconfirm>
+          ) : null}
           {actions.canStart ? (
             <Button onClick={() => run(() => startProduction(id), '已开始生产')}>
               开始生产
@@ -667,14 +694,14 @@ export default function WorkOrderDetailPage() {
         destroyOnHidden
       >
         <Form form={itemForm} layout="vertical">
-          <Form.Item name="assemblyId" label="单板" rules={[{ required: true, message: '请选择单板' }]}>
+          <Form.Item name="assemblyId" label="单板 / 半成品" rules={[{ required: true, message: '请选择' }]}>
             <Select
               showSearch
               optionFilterProp="label"
-              placeholder="选择单板档案"
+              placeholder="选择档案"
               options={assemblies.map((a) => ({
                 value: a.id,
-                label: `${a.productCode} ${a.productName}`,
+                label: `[${a.kind === 'semi' ? '半成品' : '单板'}] ${a.productCode} ${a.productName}`,
               }))}
             />
           </Form.Item>

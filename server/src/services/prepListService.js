@@ -1,6 +1,6 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
-import { computeMatch, startProduction, updateMilestones } from './workOrderService.js';
+import { computeMatch, startProduction, updateMilestones, rebuildBomSnapshotFromLatest } from './workOrderService.js';
 import * as outboundService from './outboundService.js';
 import * as lockService from './lockService.js';
 import * as purchaseService from './purchaseService.js';
@@ -474,6 +474,36 @@ export function syncPrepListFromBom(workOrderId) {
       });
     });
 
+    for (const cur of items) {
+      if (used.has(cur.id)) continue;
+      const oldBomQty = Number(cur.bom_qty) || 0;
+      if (oldBomQty <= 0) continue;
+      const view = lockView(workOrderId, cur.material_id, 0);
+      changes.push({
+        type: 'removed',
+        materialCode: cur.material_code,
+        materialName: cur.material_name || null,
+        oldBomQty,
+        newBomQty: 0,
+        stockQty: view.bookQty,
+        actualQty: cur.actual_qty == null ? null : Number(cur.actual_qty),
+        remarkKept: cur.remark || null,
+      });
+      upd.run(
+        null,
+        cur.material_id || null,
+        cur.material_code,
+        cur.material_name || null,
+        cur.spec || null,
+        cur.package || null,
+        cur.sort_no || 0,
+        0,
+        0,
+        cur.id
+      );
+      replaceSources(db, cur.id, []);
+    }
+
     if (changes.length) {
       db.prepare(
         `UPDATE work_order_prep_lists SET
@@ -546,6 +576,21 @@ export function recalcPrepList(workOrderId) {
   if (!loadSnapshot(workOrderId).length) throw new AppError('没有 BOM 明细，无法重算备料表', 400);
   syncPrepListFromBom(workOrderId);
   return buildPrepListPayload(workOrderId);
+}
+
+/** 从单板最新 BOM 重建快照，并同步备料需求（保留实际寄送/备注） */
+export function resyncFromLatestBom(workOrderId) {
+  rebuildBomSnapshotFromLatest(workOrderId);
+  const list = getListRow(workOrderId);
+  if (list && list.status !== 'done') {
+    syncPrepListFromBom(workOrderId);
+    return buildPrepListPayload(workOrderId);
+  }
+  return {
+    syncedSnapshot: true,
+    prepListMissing: !list,
+    workOrder: getWorkOrderHeader(workOrderId),
+  };
 }
 
 export function generatePrepList(workOrderId, userId) {

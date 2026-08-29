@@ -8,7 +8,7 @@ router.use(authenticate);
 
 router.get('/', (req, res, next) => {
   try {
-    return ok(res, workbenchService.getWorkbench());
+    return ok(res, workbenchService.getWorkbench(req.query || {}));
   } catch (err) {
     return next(err);
   }

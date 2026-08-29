@@ -258,7 +258,7 @@ CREATE TABLE IF NOT EXISTS products (
   brand TEXT,
   material_id INTEGER,
   stock_material_id INTEGER,
-  kind TEXT NOT NULL DEFAULT 'assembly' CHECK (kind IN ('assembly', 'project')),
+  kind TEXT NOT NULL DEFAULT 'assembly' CHECK (kind IN ('assembly', 'semi', 'project')),
   remark TEXT,
   status INTEGER NOT NULL DEFAULT 1 CHECK (status IN (0, 1)),
   created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -293,6 +293,7 @@ CREATE TABLE IF NOT EXISTS product_knowledge (
   alternate_parts TEXT,
   notes TEXT,
   applications TEXT,
+  extra_images TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 );
@@ -307,6 +308,7 @@ CREATE TABLE IF NOT EXISTS material_knowledge (
   applications TEXT,
   pack_qty TEXT,
   image_path TEXT,
+  extra_images TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
   FOREIGN KEY (material_id) REFERENCES materials(id) ON DELETE CASCADE
 );
@@ -327,6 +329,19 @@ CREATE TABLE IF NOT EXISTS material_aliases (
 );
 CREATE INDEX IF NOT EXISTS idx_material_aliases_spec ON material_aliases(bom_spec);
 CREATE INDEX IF NOT EXISTS idx_material_aliases_material ON material_aliases(material_id);
+
+-- 人工确认的易混淆关系（无外键：删物料不拆历史）
+CREATE TABLE IF NOT EXISTS material_confusion_relations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  material_id INTEGER NOT NULL,
+  related_material_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'confused' CHECK (status IN ('confused', 'ignored')),
+  created_by INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+  CHECK (material_id < related_material_id),
+  UNIQUE (material_id, related_material_id)
+);
+CREATE INDEX IF NOT EXISTS idx_confusion_related ON material_confusion_relations(related_material_id);
 
 CREATE TABLE IF NOT EXISTS boms (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -19,13 +19,14 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import Table from '../../components/StickyTable';
 import { createBom, deleteBom, fetchBoms, previewBomMatch, reimportBom } from '../../api/boms';
 import { createMaterial, fetchMaterials, suggestMaterialCode, checkSimilarMaterial } from '../../api/materials';
-import { openMaterialDuplicateModal } from '../../components/MaterialDuplicateModal';
+import { confirmMaterialUniqueness } from '../../components/SimilarMaterialAlert';
 import { fetchCategories } from '../../api/meta';
 import { fetchProducts } from '../../api/products';
 import { packOptionsForSubcategory } from '../../constants/materialCodePack';
 import { productBindOptions } from '../../constants/productKinds';
 import { useAuth } from '../../auth/AuthContext';
 import { isDnpBomLine } from '../../utils/bomDnp';
+import { countDesignators, resolveBomQuantity } from '../../utils/bomDesignator';
 
 const { Title, Text } = Typography;
 
@@ -54,9 +55,10 @@ function MaterialSearchSelect({ value, label, onSelect, placeholder = '搜索编
       setOptions(
         list.map((m) => ({
           value: m.id,
-          label: `${m.materialCode}｜${m.spec || '-'}｜${m.package || '-'}`,
+          label: `${m.materialCode}｜${m.spec || '-'}｜${m.package || '-'}｜${m.brand || '-'}`,
           spec: m.spec,
           package: m.package,
+          brand: m.brand,
           code: m.materialCode,
           material: m,
         }))
@@ -95,6 +97,8 @@ function MaterialSearchSelect({ value, label, onSelect, placeholder = '搜索编
             </div>
             <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
               规格 {m?.package || ori.data?.package || '-'}
+              {' · '}
+              品牌 {m?.brand || ori.data?.brand || '-'}
             </div>
           </div>
         );
@@ -223,19 +227,42 @@ function readBomSheetRows(sheet) {
   return { headerRowIndex, rows, headerScore: bestScore };
 }
 
+/** 只认「用量」列；避开「需求量/需求数量」（那是生产套数×用量，不是 BOM） */
+function pickBomQtyRaw(row) {
+  const exact = pick(row, ['用量', 'Qty', 'Quantity', 'quantity', 'Qty.']);
+  if (exact) return exact;
+  const entries = Object.entries(row || {});
+  for (const want of ['用量', 'qty', 'quantity']) {
+    const w = String(want).replace(/\s+/g, '').toLowerCase();
+    for (const [k, v] of entries) {
+      if (v === undefined || v === null || String(v).trim() === '') continue;
+      const nk = String(k).replace(/\s+/g, '').toLowerCase();
+      if (nk.includes('需求') || nk.includes('demand') || nk.includes('required')) continue;
+      // 「数量」仅精确匹配，避免误吃「需求数量」
+      if (want === '用量' || want === 'quantity') {
+        if (nk === w || nk === '数量') return String(v).trim();
+      } else if (nk === w) {
+        return String(v).trim();
+      }
+    }
+  }
+  return '';
+}
+
 /**
  * 解析 BOM 明细
  * 表头约定：编码、型号、规格、用量、位号
  * - 型号 = 物料档案「型号」(spec)
  * - 规格 = 物料档案「封装」(package)
+ * - 用量 = 位号个数（有位号时强制以此为准；不是生产需求量）
  * 兼容旧 Altium：Comment→型号，Footprint→规格
  */
 function parseBomItems(rows) {
   return rows
     .map((raw, idx) => {
       const r = normalizeRow(raw);
-      const qtyRaw = pickLoose(r, ['用量', '数量', 'Qty', 'Quantity', 'quantity', 'Qty.']);
-      const quantity = parseQuantity(qtyRaw);
+      const qtyRaw = pickBomQtyRaw(r);
+      const qtyFromCol = parseQuantity(qtyRaw);
       const materialCode = pickLoose(r, [
         '编码',
         '料号',
@@ -276,6 +303,13 @@ function parseBomItems(rows) {
         fitted,
       });
 
+      const refCount = countDesignators(designator);
+      const quantity = resolveBomQuantity({
+        designator,
+        quantity: qtyFromCol,
+        dnp,
+      });
+
       if (!dnp && !(quantity > 0)) return null;
       if (!materialCode && !model && !pkg && !dnp) return null;
 
@@ -285,8 +319,10 @@ function parseBomItems(rows) {
         spec: model || undefined,
         package: pkg || undefined,
         brand: brand || undefined,
-        quantity: dnp ? quantity : quantity,
+        quantity: quantity ?? 0,
         quantityRaw: qtyRaw,
+        quantityFromColumn: qtyFromCol || undefined,
+        quantityFromDesignator: refCount || undefined,
         designator: designator || undefined,
         remark: remark || (dnp ? '不贴' : undefined),
         fitted: fitted || undefined,
@@ -567,10 +603,8 @@ export default function BomListPage() {
         const check = await checkSimilarMaterial({ ...values, excludeId: undefined });
         const hasHit = (check.duplicates?.length || 0) + (check.similar?.length || 0) > 0;
         if (hasHit) {
-          const choice = await openMaterialDuplicateModal({
-            matchLevel: check.duplicates?.length ? 'strong' : check.matchLevel || 'fuzzy',
-            duplicates: check.duplicates || [],
-            similar: check.similar || [],
+          const choice = await confirmMaterialUniqueness({
+            check,
             input: check.input || values,
           });
           if (choice.action === 'modify') return;
@@ -849,14 +883,14 @@ export default function BomListPage() {
           </Form.Item>
           <Form.Item
             name="productId"
-            label="关联单板（可选）"
-            extra="只能选「单板」。若下拉里是灰的，说明该档案建的是项目，请先到产品档案改成单板。"
+            label="关联单板 / 半成品（可选）"
+            extra="只能选单板或半成品。若下拉里是灰的，说明该档案建的是项目。"
           >
             <Select
               allowClear
               showSearch
               optionFilterProp="label"
-              placeholder="选择单板"
+              placeholder="选择单板或半成品"
               options={productBindOptions(products, { forBom: true })}
             />
           </Form.Item>
@@ -886,7 +920,8 @@ export default function BomListPage() {
             )}
           </Form.Item>
           <Text type="secondary">
-            标准表头：编码、型号、规格、用量、位号。其中「型号」对应物料档案型号，「规格」对应物料档案封装。
+            标准表头：编码、型号、规格、用量、位号。型号=档案型号，规格=封装。
+            有位号时用量按位号个数计算（如 C1,C2,C3 → 3），不会把表格里的「需求量」当 BOM 用量。
             也兼容 Altium（Comment→型号，Footprint→规格）。
           </Text>
         </Form>
@@ -924,7 +959,7 @@ export default function BomListPage() {
             <Tag color="red">未找到 {matchSummary.notFound}</Tag>
             {matchSummary.nc ? <Tag>不贴 {matchSummary.nc}</Tag> : null}
             <Text type="secondary">
-              以编码 / 型号 / 规格对料；NC / 不贴不算需求。可搜索物料库手动选定，或新建编码。
+              用量优先按位号个数（不是需求量）。以编码 / 型号 / 规格对料；NC / 不贴不算需求。可搜索物料库手动选定，或新建编码。
             </Text>
           </Space>
         ) : null}
@@ -956,7 +991,23 @@ export default function BomListPage() {
               ellipsis: true,
               render: (v) => v || '-',
             },
-            { title: '用量', dataIndex: 'quantity', width: 80, render: (v, r) => (r.dnp || r.status === 'nc' ? '不贴' : v) },
+            {
+              title: '用量',
+              dataIndex: 'quantity',
+              width: 88,
+              render: (v, r) => {
+                if (r.dnp || r.status === 'nc') return '不贴';
+                const fromRef = countDesignators(r.designator);
+                if (fromRef > 0) {
+                  return (
+                    <Tooltip title={`按位号计数：${fromRef}${r.quantityFromColumn && r.quantityFromColumn !== fromRef ? `（表内用量列 ${r.quantityFromColumn} 已忽略）` : ''}`}>
+                      <span>{v}</span>
+                    </Tooltip>
+                  );
+                }
+                return v;
+              },
+            },
             {
               title: '位号',
               dataIndex: 'designator',
@@ -1048,9 +1099,10 @@ export default function BomListPage() {
                       options={(r.candidates || []).map((c) => ({
                         value: c.id,
                         code: c.materialCode,
-                        label: `${c.materialCode}｜${c.spec || '-'}｜${c.package || '-'}`,
+                        label: `${c.materialCode}｜${c.spec || '-'}｜${c.package || '-'}｜${c.brand || '-'}`,
                         spec: c.spec,
                         package: c.package,
+                        brand: c.brand,
                         material: c,
                       }))}
                       optionRender={(ori) => (
@@ -1061,6 +1113,8 @@ export default function BomListPage() {
                           </div>
                           <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
                             规格 {ori.data?.package || '-'}
+                            {' · '}
+                            品牌 {ori.data?.brand || '-'}
                           </div>
                         </div>
                       )}
@@ -1104,7 +1158,7 @@ export default function BomListPage() {
         width={560}
       >
         <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-          创建后自动绑定到当前 BOM 行。编码按已有档案续编（IC 请先选托盘/小盘/大盘）。
+          创建后自动绑定到当前 BOM 行。编码自动补该前缀最小空号（IC 请先选托盘/小盘/大盘）。
         </Text>
         <Form form={createForm} layout="vertical">
           <Form.Item name="category" label="分类" rules={[{ required: true }]}>
@@ -1141,7 +1195,7 @@ export default function BomListPage() {
             <Input placeholder="对应 BOM「规格」" />
           </Form.Item>
           <Form.Item name="materialCode" label="编码（可空，空则自动生成）">
-            <Input placeholder="留空则按已有档案续编，如 SI-T0036" />
+            <Input placeholder="留空则自动补最小空号，如 SI-T0001" />
           </Form.Item>
         </Form>
       </Modal>

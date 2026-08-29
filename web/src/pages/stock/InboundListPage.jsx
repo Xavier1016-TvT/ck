@@ -15,7 +15,7 @@ import {
   Upload,
   message,
 } from 'antd';
-import { PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
+import { DownloadOutlined, PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
 import Table from '../../components/StickyTable';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -26,10 +26,10 @@ import {
   deleteInbound,
   fetchInbound,
   fetchInbounds,
-  importInbound,
 } from '../../api/stock';
-import { parseStockImportFile } from '../../utils/parseStockImport';
 import { useAuth } from '../../auth/AuthContext';
+import StockImportMatchModal from '../../components/StockImportMatchModal';
+import { openStockSimilarAlert } from '../../components/SimilarMaterialAlert';
 
 const { Title, Text } = Typography;
 const STATUS = {
@@ -156,6 +156,8 @@ export default function InboundListPage() {
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [matchOpen, setMatchOpen] = useState(false);
+  const [matchFile, setMatchFile] = useState(null);
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -311,22 +313,9 @@ export default function InboundListPage() {
   }
 
   async function handleImport(file) {
-    setImporting(true);
-    try {
-      const items = await parseStockImportFile(file);
-      if (!items.length) {
-        message.error('未识别到有效行，表头需含：编码、数量');
-        return false;
-      }
-      const result = await importInbound({ items });
-      const failHint = result.failed?.length ? `，跳过无效 ${result.failed.length} 条` : '';
-      message.success(`入库成功：${result.imported} 行${failHint}`);
-      loadData({ page: 1 });
-    } catch (err) {
-      message.error(err.message || '导入失败');
-    } finally {
-      setImporting(false);
-    }
+    setImporting(false);
+    setMatchFile(file);
+    setMatchOpen(true);
     return false;
   }
 
@@ -334,6 +323,30 @@ export default function InboundListPage() {
   const correctSelectedItem = (correctOrder?.items || []).find(
     (it) => it.materialId === watchMaterialId
   );
+
+  async function handleConfirmDraft(row) {
+    try {
+      const detail = await fetchInbound(row.id);
+      const ok = await openStockSimilarAlert({
+        items: (detail.items || []).map((it) => ({
+          materialId: it.materialId,
+          materialCode: it.materialCode,
+          materialName: it.materialName,
+          spec: it.spec,
+          package: it.package,
+          brand: it.brand,
+          quantity: it.quantity,
+          currentQty: it.currentQty,
+        })),
+      });
+      if (!ok) return;
+      await confirmInbound(row.id);
+      message.success('已确认入库');
+      loadData();
+    } catch (err) {
+      message.error(err.message || '确认失败');
+    }
+  }
 
   function locateOrder(orderNo) {
     const next = { ...filters, q: orderNo || '' };
@@ -457,22 +470,9 @@ export default function InboundListPage() {
             ) : null}
             {row.status === 'draft' && canEdit ? (
               <>
-                <Popconfirm
-                  title="确认入库后将增加库存，确定？"
-                  onConfirm={async () => {
-                    try {
-                      await confirmInbound(row.id);
-                      message.success('已确认入库');
-                      loadData();
-                    } catch (err) {
-                      message.error(err.message || '确认失败');
-                    }
-                  }}
-                >
-                  <Button type="link" size="small">
-                    确认
-                  </Button>
-                </Popconfirm>
+                <Button type="link" size="small" onClick={() => handleConfirmDraft(row)}>
+                  确认
+                </Button>
                 <Popconfirm
                   title="删除该草稿？"
                   onConfirm={async () => {
@@ -505,6 +505,13 @@ export default function InboundListPage() {
         </Title>
         {canEdit ? (
           <Space>
+            <Button
+              icon={<DownloadOutlined />}
+              href="/templates/入库导入模板.xlsx"
+              download="入库导入模板.xlsx"
+            >
+              下载模板
+            </Button>
             <Upload accept=".xlsx,.xls,.csv" showUploadList={false} beforeUpload={handleImport}>
               <Button icon={<UploadOutlined />} loading={importing}>
                 导入入库表
@@ -518,6 +525,7 @@ export default function InboundListPage() {
       </div>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
         一条明细直接展示；多条点「看明细」展开。少录点「补录」、多录点「冲减」（立即改库存）。
+        导入用 xlsx：型号、规格、数量、品牌、供应商、备注、送货单号（有编码也可）。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input
@@ -682,6 +690,22 @@ export default function InboundListPage() {
           </Form>
         )}
       </Modal>
+
+      <StockImportMatchModal
+        open={matchOpen}
+        mode="inbound"
+        file={matchFile}
+        onCancel={() => {
+          setMatchOpen(false);
+          setMatchFile(null);
+        }}
+        onCreated={(order) => {
+          setMatchOpen(false);
+          setMatchFile(null);
+          if (order?.id) navigate(`/inbounds/${order.id}`);
+          else loadData({ page: 1 });
+        }}
+      />
     </div>
   );
 }

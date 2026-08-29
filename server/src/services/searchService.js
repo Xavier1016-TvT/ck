@@ -71,11 +71,20 @@ function mapPurchase(row) {
 }
 
 function mapMaterial(row) {
+  const brand = row.manufacturer || null;
+  const pkg = row.package || null;
+  const qty = row.quantity != null ? Number(row.quantity) : null;
+  const sub = [
+    row.spec || null,
+    brand,
+    pkg,
+    qty != null ? `库存 ${qty}` : null,
+  ].filter(Boolean);
   return {
     id: row.id,
     materialCode: row.material_code,
     title: row.material_code,
-    subtitle: [row.material_name, row.spec].filter(Boolean).join(' · ') || '-',
+    subtitle: sub.join(' · ') || '-',
     href: `/materials?openId=${row.id}`,
     score: Number(row.score) || 2,
   };
@@ -194,7 +203,8 @@ function searchMaterials(db, q) {
   const prefix = likePrefix(q);
   return db
     .prepare(
-      `SELECT m.id, m.material_code, m.material_name, m.spec,
+      `SELECT m.id, m.material_code, m.material_name, m.spec, m.package, m.manufacturer,
+              IFNULL((SELECT i.quantity FROM inventory i WHERE i.material_id = m.id), 0) AS quantity,
               CASE
                 WHEN m.material_code = ? THEN 0
                 WHEN m.material_code LIKE ? ESCAPE '\\' THEN 1
@@ -206,13 +216,14 @@ function searchMaterials(db, q) {
            m.material_code LIKE ? ESCAPE '\\'
            OR m.material_name LIKE ? ESCAPE '\\'
            OR IFNULL(m.spec, '') LIKE ? ESCAPE '\\'
+           OR IFNULL(m.package, '') LIKE ? ESCAPE '\\'
            OR IFNULL(m.manufacturer, '') LIKE ? ESCAPE '\\'
            OR IFNULL(m.subcategory, '') LIKE ? ESCAPE '\\'
          )
        ORDER BY score ASC, m.material_code COLLATE NOCASE ASC
        LIMIT ?`
     )
-    .all(q, prefix, fuzzy, fuzzy, fuzzy, fuzzy, fuzzy, LIMIT)
+    .all(q, prefix, fuzzy, fuzzy, fuzzy, fuzzy, fuzzy, fuzzy, LIMIT)
     .map(mapMaterial);
 }
 
@@ -282,7 +293,10 @@ export function globalSearch(query = {}) {
     production: searchProduction(db, q),
     purchases: searchPurchases(db, q),
     materials: searchMaterials(db, q),
-    products: searchProductsByKind(db, q, 'assembly'),
+    products: [
+      ...searchProductsByKind(db, q, 'assembly'),
+      ...searchProductsByKind(db, q, 'semi'),
+    ],
     projects: searchProductsByKind(db, q, 'project'),
     suppliers: searchSuppliers(db, q),
   };

@@ -3,7 +3,7 @@
  * code 存库；label / children 给前端展示
  *
  * 新建编码与属性无关，跟已有档案同一套：大类1位 + 子类1位 + 4位流水。
- * 例：电阻 PR0001、电容 PC0001、电感 PL-X0001（小盘）/ PL-D0001（大盘）、
+ * 例：电阻 PR0001、电容 PC0001、电感 PL-X0001（小盘）/ PL-D0001（大盘）、磁珠 PZ0001、
  * IC 为 SI-T/SI-X/SI-D、PCB 裸板 B10001、半成品 MD0001 / MS0001、配件 FC0001。
  * P无源 S半导体 C连接器 K机电器件 B PCB A 成品PCBA M 半成品 F 配件
  */
@@ -11,7 +11,7 @@ export const MATERIAL_CATEGORIES = [
   {
     code: 'passive',
     label: '无源元器件',
-    children: ['电阻', '合金电阻', '排阻', '热敏电阻', '电容', '钽电容', '固态电容', '电感', '晶振', '滤波器'],
+    children: ['电阻', '合金电阻', '排阻', '热敏电阻', '电容', '钽电容', '固态电容', '电感', '磁珠', '晶振', '滤波器'],
   },
   {
     code: 'semiconductor',
@@ -74,6 +74,7 @@ export const SUBCATEGORY_LETTER = {
   'passive:钽电容': 'T',
   'passive:固态电容': 'S',
   'passive:电感': 'L',
+  'passive:磁珠': 'Z',
   'passive:晶振': 'X',
   'passive:滤波器': 'F',
   'semiconductor:二极管': 'D',
@@ -171,6 +172,7 @@ export const TYPE_CODE_ABBR = {
   'passive:钽电容': 'TCAP',
   'passive:固态电容': 'SCAP',
   'passive:电感': 'IND',
+  'passive:磁珠': 'BEAD',
   'passive:晶振': 'XTAL',
   'passive:滤波器': 'FIL',
   'semiconductor:二极管': 'DIO',

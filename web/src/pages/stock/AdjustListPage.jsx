@@ -23,6 +23,7 @@ import {
 } from '../../api/stock';
 import { parseStockImportFile } from '../../utils/parseStockImport';
 import { useAuth } from '../../auth/AuthContext';
+import { openStockSimilarAlert } from '../../components/SimilarMaterialAlert';
 
 const { Title, Text } = Typography;
 const STATUS = {
@@ -212,10 +213,23 @@ export default function AdjustListPage() {
             ) : null}
             {row.status === 'draft' && canEdit ? (
               <>
-                <Popconfirm
-                  title="确认后将按实盘调整库存，确定？"
-                  onConfirm={async () => {
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={async () => {
                     try {
+                      const detail = await fetchAdjust(row.id);
+                      const ok = await openStockSimilarAlert({
+                        items: (detail.items || []).map((it) => ({
+                          materialId: it.materialId,
+                          materialCode: it.materialCode,
+                          materialName: it.materialName,
+                          spec: it.spec,
+                          package: it.package,
+                          brand: it.brand,
+                        })),
+                      });
+                      if (!ok) return;
                       await confirmAdjust(row.id);
                       message.success('已确认调整');
                       loadData();
@@ -224,10 +238,8 @@ export default function AdjustListPage() {
                     }
                   }}
                 >
-                  <Button type="link" size="small">
-                    确认
-                  </Button>
-                </Popconfirm>
+                  确认
+                </Button>
                 <Popconfirm
                   title="删除该草稿？"
                   onConfirm={async () => {

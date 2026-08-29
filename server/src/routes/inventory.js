@@ -3,6 +3,7 @@ import { ok } from '../utils/response.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import { listInventory, listInventoryFilterOptions } from '../services/stockQueryService.js';
 import { convertMaterialStock, listBatchesByMaterial } from '../services/inventoryService.js';
+import { listUpdatableBatches, updateBatchLocations } from '../services/locationUpdateService.js';
 import * as lockService from '../services/lockService.js';
 import { AppError } from '../utils/AppError.js';
 
@@ -21,6 +22,25 @@ router.get('/', (req, res, next) => {
 router.get('/filter-options', (req, res, next) => {
   try {
     return ok(res, listInventoryFilterOptions());
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** 库位更新：在库批次列表 */
+router.get('/location-update/batches', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, listUpdatableBatches(req.query));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** 库位更新：批量改 inbound_items.location_remark */
+router.post('/location-update', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = updateBatchLocations(req.body || {});
+    return ok(res, data, `已更新 ${data.updated} 条库位`);
   } catch (err) {
     return next(err);
   }

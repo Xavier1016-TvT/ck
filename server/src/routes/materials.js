@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ok } from '../utils/response.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import * as materialService from '../services/materialService.js';
+import * as confusionService from '../services/confusionService.js';
 
 const router = Router();
 
@@ -86,6 +87,16 @@ router.post('/check-similar', authorize('admin', 'warehouse'), (req, res, next) 
   }
 });
 
+/** POST /api/materials/confusion/lookup —— 出入库查已确认易混淆 */
+router.post('/confusion/lookup', (req, res, next) => {
+  try {
+    const ids = req.body?.materialIds || req.body?.ids || [];
+    return ok(res, confusionService.lookupConfirmedConfusion(ids));
+  } catch (err) {
+    return next(err);
+  }
+});
+
 /** GET /api/materials/:id */
 router.get('/:id', (req, res, next) => {
   try {
@@ -101,6 +112,43 @@ router.get('/:id/bom-refs', (req, res, next) => {
   try {
     const list = materialService.listMaterialBomRefs(req.params.id);
     return ok(res, { list });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** GET /api/materials/:id/confusion —— 档案：已确认 + 系统匹配候选 */
+router.get('/:id/confusion', (req, res, next) => {
+  try {
+    return ok(res, confusionService.getConfusionBoard(req.params.id));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** POST /api/materials/:id/confusion —— 标记易混淆 / 忽略 */
+router.post('/:id/confusion', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const relatedId = req.body?.relatedMaterialId ?? req.body?.relatedId;
+    const status = req.body?.status === 'ignored' ? 'ignored' : 'confused';
+    return ok(
+      res,
+      confusionService.upsertConfusion(req.params.id, relatedId, status, req.user?.id),
+      status === 'ignored' ? '已忽略' : '已标记为易混淆'
+    );
+  } catch (err) {
+    return next(err);
+  }
+});
+
+/** DELETE /api/materials/:id/confusion/:relatedId —— 解除 / 取消忽略 */
+router.delete('/:id/confusion/:relatedId', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(
+      res,
+      confusionService.removeConfusion(req.params.id, req.params.relatedId),
+      '已解除'
+    );
   } catch (err) {
     return next(err);
   }

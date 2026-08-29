@@ -21,6 +21,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { SMT_FACTORY_OPTIONS } from '../../constants/smtFactories';
 import { PRODUCTION_FLOW } from '../../constants/productionFlow';
 import { workOrderTableColumns } from './workOrderTableColumns';
+import { productKindTag } from '../../constants/productKinds';
 
 const { Title, Text } = Typography;
 
@@ -250,13 +251,13 @@ export default function WorkOrderListPage() {
           <Form.Item label="订单号">
             <Input disabled placeholder="AB + 日期 + 两位流水，保存后生成" />
           </Form.Item>
-          <Form.Item name="productId" label="项目 / 单板" rules={[{ required: true, message: '请选择项目或单板' }]}>
+          <Form.Item name="productId" label="项目 / 单板 / 半成品" rules={[{ required: true, message: '请选择产品' }]}>
             <Select
               showSearch
               optionFilterProp="label"
               options={products.map((p) => ({
                 value: p.id,
-                label: `${p.kind === 'project' ? '[项目] ' : '[单板] '}${p.productCode} ${p.productName}`,
+                label: `[${productKindTag(p.kind)}] ${p.productCode} ${p.productName}`,
               }))}
             />
           </Form.Item>
@@ -308,7 +309,7 @@ export default function WorkOrderListPage() {
                       );
                     })}
                     {!fields.length ? (
-                      <Text type="secondary">该项目还没有单板清单，请先到产品档案维护。</Text>
+                      <Text type="secondary">该项目还没有组成清单，请先到产品档案维护。</Text>
                     ) : null}
                   </>
                 )}

@@ -2,12 +2,16 @@ import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import {
   PRODUCT_CATEGORY_PCBA,
+  PRODUCT_CATEGORY_SEMI,
   PRODUCT_KIND,
   PRODUCT_KIND_LABEL,
   normalizeProductKind,
+  isBoardKind,
+  categoryForKind,
   resolveProductCodePrefix,
 } from '../constants/products.js';
 import { saveBase64File } from './uploadService.js';
+import { nextSerialFromCodes } from '../utils/codeSerial.js';
 
 function mapProduct(row, knowledge = null) {
   if (!row) return null;
@@ -41,9 +45,11 @@ function mapProduct(row, knowledge = null) {
           alternateParts: knowledge.alternate_parts,
           notes: knowledge.notes,
           applications: knowledge.applications,
+          extraImages: parseExtraImages(knowledge.extra_images),
           updatedAt: knowledge.updated_at,
         }
       : null,
+    extraImages: knowledge ? parseExtraImages(knowledge.extra_images) : [],
   };
 }
 
@@ -57,6 +63,17 @@ function loadKnowledge(productId) {
   return getDb()
     .prepare('SELECT * FROM product_knowledge WHERE product_id = ?')
     .get(Number(productId));
+}
+
+function parseExtraImages(raw) {
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
+    return Array.isArray(v)
+      ? v.map((p) => String(p || '').trim()).filter(Boolean).slice(0, 2)
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 export function listProducts(query = {}) {
@@ -73,7 +90,10 @@ export function listProducts(query = {}) {
     const like = `%${q}%`;
     params.push(like, like, like, like);
   }
-  if (query.kind) {
+  if (query.kind === 'board' || query.kind === 'component') {
+    where.push(`IFNULL(p.kind, 'assembly') IN (?, ?)`);
+    params.push(PRODUCT_KIND.assembly, PRODUCT_KIND.semi);
+  } else if (query.kind) {
     where.push('p.kind = ?');
     params.push(normalizeProductKind(query.kind));
   }
@@ -185,10 +205,16 @@ function validateBody(body, requireAll = true) {
       ? String(body.category).trim()
       : PRODUCT_CATEGORY_PCBA;
   const kind = normalizeProductKind(body.kind, PRODUCT_KIND.assembly);
+  const category =
+    kind === PRODUCT_KIND.semi
+      ? PRODUCT_CATEGORY_SEMI
+      : kind === PRODUCT_KIND.project
+        ? categoryRaw || PRODUCT_CATEGORY_PCBA
+        : PRODUCT_CATEGORY_PCBA;
   return {
     productCode,
     productName,
-    category: categoryRaw,
+    category,
     kind,
     model: body.model ? String(body.model).trim() : null,
     spec: body.spec ? String(body.spec).trim() : null,
@@ -204,19 +230,24 @@ function validateBody(body, requireAll = true) {
  * 产品编码建议：沿用原 PCBA 物料规则 A + 1 + 4位流水 → A10001
  */
 export function suggestProductCode(body = {}) {
-  const category = body.category
-    ? String(body.category).trim()
-    : PRODUCT_CATEGORY_PCBA;
-  const prefix = resolveProductCodePrefix(category);
+  const kind = normalizeProductKind(
+    body.kind,
+    String(body.category || '') === PRODUCT_CATEGORY_SEMI ? PRODUCT_KIND.semi : PRODUCT_KIND.assembly
+  );
+  const category = categoryForKind(kind);
+  const prefix = resolveProductCodePrefix(category, kind);
   const serial = nextProductSerial(prefix);
   const productCode = `${prefix}${String(serial).padStart(4, '0')}`;
   return {
     productCode,
-    category: category || PRODUCT_CATEGORY_PCBA,
+    category,
     prefix,
     serial,
-    rule: 'PCBA：大类A+子类1+4位流水',
-    example: 'A10001',
+    rule:
+      kind === PRODUCT_KIND.semi
+        ? '半成品 MOD：大类M+子类D+4位流水'
+        : 'PCBA：大类A+子类1+4位流水',
+    example: kind === PRODUCT_KIND.semi ? 'MD0001' : 'A10001',
   };
 }
 
@@ -229,18 +260,10 @@ function nextProductSerial(prefix) {
   const materialRows = db
     .prepare(`SELECT material_code AS code FROM materials WHERE material_code LIKE ? ESCAPE '\\'`)
     .all(like);
-  let max = 0;
-  const re = new RegExp(
-    `^${String(prefix).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`,
-    'i'
+  return nextSerialFromCodes(
+    [...productRows, ...materialRows].map((row) => row.code),
+    prefix
   );
-  for (const row of [...productRows, ...materialRows]) {
-    const m = String(row.code || '').match(re);
-    if (!m) continue;
-    const n = Number(m[1]);
-    if (Number.isFinite(n) && n > max) max = n;
-  }
-  return max + 1;
 }
 
 function normalizeBoardKey(text) {
@@ -331,21 +354,59 @@ function resolvePcbMaterialId(data) {
 }
 
 /**
- * 为产品建立/复用成品 PCBA 库存物料（同产品编码），贴回入库用。
- * 不占用 PCB 空板物料。
+ * 为产品建立/复用成品库存物料（同产品编码），贴回入库用。
+ * 单板 → PCBA；半成品 → MOD。不占用 PCB 空板物料。
  */
-function ensurePcbaStockMaterial(data, { existingStockId = null } = {}) {
+function stockMetaForKind(kind) {
+  if (normalizeProductKind(kind) === PRODUCT_KIND.semi) {
+    return { category: 'mod', subcategory: 'MOD', package: 'MOD' };
+  }
+  return { category: 'pcba', subcategory: '已贴片', package: 'PCBA' };
+}
+
+function ensureProductStockMaterial(data, { existingStockId = null } = {}) {
   const db = getDb();
+  const meta = stockMetaForKind(data.kind);
+  const code = String(data.productCode).trim();
+
+  function applyTo(id) {
+    const taken = db
+      .prepare('SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?) AND id != ?')
+      .get(code, Number(id));
+    if (taken) throw new AppError('库存物料编码已被占用，无法改产品编码', 400);
+    db.prepare(
+      `UPDATE materials SET
+         material_code = ?,
+         material_name = ?,
+         package = ?,
+         manufacturer = COALESCE(?, manufacturer),
+         unit = ?,
+         category = ?,
+         subcategory = ?,
+         updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(
+      code,
+      data.productName,
+      meta.package,
+      data.brand || null,
+      data.unit || 'PCS',
+      meta.category,
+      meta.subcategory,
+      Number(id)
+    );
+    return Number(id);
+  }
+
   if (existingStockId) {
     const mat = db
       .prepare('SELECT id, category FROM materials WHERE id = ?')
       .get(Number(existingStockId));
-    if (mat && String(mat.category || '').toLowerCase() === 'pcba') {
-      return Number(mat.id);
+    if (mat && String(mat.category || '').toLowerCase() !== 'pcb') {
+      return applyTo(mat.id);
     }
   }
 
-  const code = String(data.productCode).trim();
   const existing = db
     .prepare('SELECT id, category FROM materials WHERE UPPER(material_code) = UPPER(?)')
     .get(code);
@@ -353,17 +414,7 @@ function ensurePcbaStockMaterial(data, { existingStockId = null } = {}) {
     if (String(existing.category || '').toLowerCase() === 'pcb') {
       return null;
     }
-    db.prepare(
-      `UPDATE materials SET
-         material_name = ?,
-         manufacturer = COALESCE(?, manufacturer),
-         unit = ?,
-         category = 'pcba',
-         subcategory = '已贴片',
-         updated_at = datetime('now', 'localtime')
-       WHERE id = ?`
-    ).run(data.productName, data.brand, data.unit || 'PCS', existing.id);
-    return Number(existing.id);
+    return applyTo(existing.id);
   }
 
   const result = db
@@ -371,13 +422,15 @@ function ensurePcbaStockMaterial(data, { existingStockId = null } = {}) {
       `INSERT INTO materials (
          material_code, material_name, spec, package, category, subcategory,
          unit, manufacturer, mpn, min_stock, remark, status
-       ) VALUES (?, ?, ?, ?, 'pcba', '已贴片', ?, ?, NULL, 0, ?, 1)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, 1)`
     )
     .run(
       code,
       data.productName,
       data.productName,
-      'PCBA',
+      meta.package,
+      meta.category,
+      meta.subcategory,
       data.unit || 'PCS',
       data.brand || null,
       data.remark ? `产品库存：${data.remark}` : '产品成品库存物料'
@@ -422,13 +475,14 @@ export function relinkProductBoardMaterials() {
       }
     }
     if (!stockId) {
-      stockId = ensurePcbaStockMaterial(
+      stockId = ensureProductStockMaterial(
         {
           productCode: p.product_code,
           productName: p.product_name,
           brand: p.brand,
           unit: p.unit,
           remark: p.remark,
+          kind: p.kind,
         },
         { existingStockId: stockId }
       );
@@ -455,7 +509,7 @@ export function createProduct(body) {
   try {
     const isProject = data.kind === PRODUCT_KIND.project;
     const pcbId = isProject ? data.materialId : resolvePcbMaterialId(data);
-    const stockId = isProject ? null : ensurePcbaStockMaterial(data, {});
+    const stockId = isProject ? null : ensureProductStockMaterial(data, {});
     const result = db
       .prepare(
         `INSERT INTO products (
@@ -495,20 +549,20 @@ function assertKindChange(db, current, nextKind) {
   if (from === nextKind) return;
   if (nextKind === PRODUCT_KIND.project) {
     const bom = db.prepare('SELECT id FROM boms WHERE product_id = ? LIMIT 1').get(current.id);
-    if (bom) throw new AppError('该单板已有 BOM，不能改成项目。BOM 要留在单板上。', 400);
+    if (bom) throw new AppError('该产品已有 BOM，不能改成项目。BOM 要留在单板或半成品上。', 400);
     const usedAsAsm = db
       .prepare('SELECT id FROM product_components WHERE assembly_id = ? LIMIT 1')
       .get(current.id);
-    if (usedAsAsm) throw new AppError('该单板已被项目引用，不能改成项目', 400);
+    if (usedAsAsm) throw new AppError('该产品已被项目引用，不能改成项目', 400);
     const usedItem = db
       .prepare('SELECT id FROM work_order_items WHERE assembly_id = ? LIMIT 1')
       .get(current.id);
-    if (usedItem) throw new AppError('该单板已用于生产单，不能改成项目', 400);
+    if (usedItem) throw new AppError('该产品已用于生产单，不能改成项目', 400);
   } else {
     const comps = db
       .prepare('SELECT id FROM product_components WHERE project_id = ? LIMIT 1')
       .get(current.id);
-    if (comps) throw new AppError('请先清空单板清单，再改成单板', 400);
+    if (comps) throw new AppError('请先清空组成清单，再改成单板或半成品', 400);
   }
 }
 
@@ -553,24 +607,9 @@ export function updateProduct(id, body) {
         : data.materialId || resolvePcbMaterialId(data);
     const stockId = isProject
       ? null
-      : ensurePcbaStockMaterial(data, {
+      : ensureProductStockMaterial(data, {
           existingStockId: current.stock_material_id,
         });
-    // 编码变更时同步成品 PCBA 库存物料编码，不改 PCB 空板编码
-    if (
-      stockId &&
-      String(data.productCode).toUpperCase() !== String(current.product_code).toUpperCase()
-    ) {
-      const codeTaken = db
-        .prepare(
-          'SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?) AND id != ?'
-        )
-        .get(data.productCode, stockId);
-      if (codeTaken) throw new AppError('库存物料编码已被占用，无法改产品编码', 400);
-      db.prepare(
-        `UPDATE materials SET material_code = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
-      ).run(data.productCode, stockId);
-    }
 
     db.prepare(
       `UPDATE products SET
@@ -614,43 +653,53 @@ export function updateKnowledge(id, body = {}) {
     );
   }
 
-  const kn = loadKnowledge(id);
+  let kn = loadKnowledge(id);
   if (!kn) {
     getDb()
       .prepare(
         `INSERT INTO product_knowledge (
-          product_id, description, datasheet_path, alternate_parts, notes, applications
-        ) VALUES (?, ?, ?, ?, ?, ?)`
+          product_id, description, datasheet_path, alternate_parts, notes, applications, extra_images
+        ) VALUES (?, '', NULL, '', '', '', '[]')`
       )
-      .run(
-        Number(id),
-        body.description || '',
-        datasheetPath || null,
-        body.alternateParts || '',
-        body.notes || '',
-        body.applications || ''
-      );
-  } else {
-    getDb()
-      .prepare(
-        `UPDATE product_knowledge SET
-          description = ?,
-          datasheet_path = ?,
-          alternate_parts = ?,
-          notes = ?,
-          applications = ?,
-          updated_at = datetime('now','localtime')
-         WHERE product_id = ?`
-      )
-      .run(
-        body.description !== undefined ? body.description : kn.description,
-        datasheetPath !== undefined ? datasheetPath : kn.datasheet_path,
-        body.alternateParts !== undefined ? body.alternateParts : kn.alternate_parts,
-        body.notes !== undefined ? body.notes : kn.notes,
-        body.applications !== undefined ? body.applications : kn.applications,
-        Number(id)
-      );
+      .run(Number(id));
+    kn = loadKnowledge(id);
   }
+
+  let extras = parseExtraImages(kn.extra_images);
+  if (Array.isArray(body.extraImages)) {
+    extras = parseExtraImages(JSON.stringify(body.extraImages));
+  }
+  if (body.extraImageBase64) {
+    if (extras.length >= 2) throw new AppError('最多再加 2 张图片', 400);
+    const saved = saveBase64File(
+      'product-images',
+      body.extraImageFileName || 'product.jpg',
+      body.extraImageBase64
+    );
+    if (saved) extras.push(saved);
+  }
+
+  getDb()
+    .prepare(
+      `UPDATE product_knowledge SET
+        description = ?,
+        datasheet_path = ?,
+        alternate_parts = ?,
+        notes = ?,
+        applications = ?,
+        extra_images = ?,
+        updated_at = datetime('now','localtime')
+       WHERE product_id = ?`
+    )
+    .run(
+      body.description !== undefined ? body.description : kn.description,
+      datasheetPath !== undefined ? datasheetPath : kn.datasheet_path,
+      body.alternateParts !== undefined ? body.alternateParts : kn.alternate_parts,
+      body.notes !== undefined ? body.notes : kn.notes,
+      body.applications !== undefined ? body.applications : kn.applications,
+      JSON.stringify(extras),
+      Number(id)
+    );
   return getProduct(id);
 }
 
@@ -659,20 +708,20 @@ export function setProductComponents(id, body = {}) {
   const project = db.prepare('SELECT * FROM products WHERE id = ?').get(Number(id));
   if (!project) throw new AppError('产品不存在', 404);
   if ((project.kind || PRODUCT_KIND.assembly) !== PRODUCT_KIND.project) {
-    throw new AppError('只有项目才能维护单板清单', 400);
+    throw new AppError('只有项目才能维护组成清单', 400);
   }
   const items = Array.isArray(body.items) ? body.items : [];
   const seen = new Set();
   const normalized = items.map((it, idx) => {
     const assemblyId = Number(it.assemblyId);
-    if (!assemblyId) throw new AppError(`第 ${idx + 1} 行请选择单板`, 400);
+    if (!assemblyId) throw new AppError(`第 ${idx + 1} 行请选择单板或半成品`, 400);
     if (assemblyId === Number(id)) throw new AppError('项目不能引用自己', 400);
-    if (seen.has(assemblyId)) throw new AppError('同一单板不能重复添加', 400);
+    if (seen.has(assemblyId)) throw new AppError('同一块板不能重复添加', 400);
     seen.add(assemblyId);
     const asm = db.prepare('SELECT id, kind, product_name FROM products WHERE id = ?').get(assemblyId);
-    if (!asm) throw new AppError('单板不存在', 400);
-    if ((asm.kind || PRODUCT_KIND.assembly) !== PRODUCT_KIND.assembly) {
-      throw new AppError(`${asm.product_name} 不是单板，不能加入项目`, 400);
+    if (!asm) throw new AppError('所选产品不存在', 400);
+    if (!isBoardKind(asm.kind)) {
+      throw new AppError(`${asm.product_name} 不是单板或半成品，不能加入项目`, 400);
     }
     const qtyPer = it.qtyPer != null && it.qtyPer !== '' ? Number(it.qtyPer) : 1;
     if (!Number.isFinite(qtyPer) || qtyPer <= 0) {

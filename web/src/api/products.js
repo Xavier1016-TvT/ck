@@ -34,6 +34,13 @@ export function updateProduct(id, body) {
   return request(`/api/products/${id}`, { method: 'PUT', body: JSON.stringify(body) });
 }
 
+export function updateProductKnowledge(id, body) {
+  return request(`/api/products/${id}/knowledge`, {
+    method: 'PUT',
+    body: JSON.stringify(body || {}),
+  });
+}
+
 export function updateProductComponents(id, body) {
   return request(`/api/products/${id}/components`, {
     method: 'PUT',

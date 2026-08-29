@@ -24,8 +24,19 @@ import { fetchCategories } from '../../api/meta';
 import { useAuth } from '../../auth/AuthContext';
 import { compressImageForUpload } from '../../utils/compressImage';
 import { FuncTypeField } from '../../components/FuncTypeField';
+import { confirmMaterialUniqueness } from '../../components/SimilarMaterialAlert';
+import MaterialConfusionPanel from '../../components/MaterialConfusionPanel';
+import { PlusOutlined } from '@ant-design/icons';
 
 const { Text } = Typography;
+
+const MAX_EXTRA_IMAGES = 2;
+const THUMB = { width: 112, height: 84 };
+
+function fileUrl(path) {
+  if (!path) return null;
+  return `/${String(path).replace(/^\/+/, '')}`;
+}
 
 /**
  * 物料档案：改分类/型号/规格/属性/功能，以及图片、用途、替代料；也可删除。
@@ -41,12 +52,15 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   const [pasteHover, setPasteHover] = useState(false);
   const [form] = Form.useForm();
   const pasteZoneRef = useRef(null);
+  const plusZoneRef = useRef(null);
   const uploadingRef = useRef(false);
+  const materialRef = useRef(null);
 
   const watchCategory = Form.useWatch('category', form);
   const watchSubcategory = Form.useWatch('subcategory', form);
   const watchSpec = Form.useWatch('spec', form);
   const watchPackage = Form.useWatch('package', form);
+  const watchBrand = Form.useWatch('brand', form);
   const categoryOptions = useMemo(
     () => categories.map((c) => ({ value: c.code, label: c.label })),
     [categories]
@@ -62,6 +76,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     try {
       const data = await fetchMaterial(materialId);
       setMaterial(data);
+      materialRef.current = data;
       form.setFieldsValue({
         category: data.category,
         subcategory: data.subcategory,
@@ -95,6 +110,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       load();
     } else if (!open) {
       setMaterial(null);
+      materialRef.current = null;
       form.resetFields();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -102,27 +118,62 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
 
   async function saveArchive() {
     const values = await form.validateFields();
-    setSaving(true);
-    try {
-      const updated = await updateMaterial(materialId, {
-        materialName: values.subcategory,
-        category: values.category,
-        subcategory: values.subcategory,
-        spec: values.spec,
-        package: values.package || null,
-        brand: values.brand || null,
-        funcType: values.funcType || null,
-        remark: values.remark || null,
-      });
+    const payload = {
+      materialName: values.subcategory,
+      category: values.category,
+      subcategory: values.subcategory,
+      spec: values.spec,
+      package: values.package || null,
+      brand: values.brand || null,
+      funcType: values.funcType || null,
+      remark: values.remark || null,
+    };
+    const inputSnap = {
+      spec: values.spec,
+      brand: values.brand,
+      package: values.package,
+      subcategory: values.subcategory,
+      materialName: values.subcategory,
+      remark: values.remark,
+    };
+
+    async function persist(forceConfirm = false) {
+      const updated = await updateMaterial(materialId, { ...payload, forceConfirm });
       const withKn = await updateMaterialKnowledge(materialId, {
         packQty: values.packQty,
         alternateParts: values.alternateParts,
         description: values.description,
       });
       setMaterial(withKn || updated);
+      materialRef.current = withKn || updated;
       message.success('档案已保存');
       onSaved?.(withKn || updated);
+    }
+
+    setSaving(true);
+    try {
+      await persist(false);
     } catch (e) {
+      if (e.code === 40901 || (e.status === 409 && e.data?.needConfirm)) {
+        const choice = await confirmMaterialUniqueness({
+          check: {
+            matchLevel: e.data?.matchLevel,
+            duplicates: e.data?.duplicates || [],
+            similar: e.data?.similar || [],
+            input: e.data?.input || inputSnap,
+          },
+          input: e.data?.input || inputSnap,
+          intent: 'update',
+        });
+        if (choice.action === 'continue') {
+          try {
+            await persist(true);
+          } catch (err2) {
+            message.error(err2.message || '保存失败');
+          }
+        }
+        return;
+      }
       message.error(e.message || '保存失败');
     } finally {
       setSaving(false);
@@ -139,22 +190,53 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     }
   }
 
-  async function uploadImage(file) {
+  function knowledgeFields() {
+    return {
+      packQty: form.getFieldValue('packQty'),
+      alternateParts: form.getFieldValue('alternateParts'),
+      description: form.getFieldValue('description'),
+    };
+  }
+
+  async function persistKnowledge(patch) {
+    const updated = await updateMaterialKnowledge(materialId, {
+      ...knowledgeFields(),
+      ...patch,
+    });
+    setMaterial(updated);
+    materialRef.current = updated;
+    onSaved?.(updated);
+    return updated;
+  }
+
+  async function uploadImage(file, asExtra = false) {
     if (!file || !materialId || uploadingRef.current) return false;
+    const current = materialRef.current;
+    const extras = current?.knowledge?.extraImages || [];
+    const hasMain = !!current?.knowledge?.imagePath;
+    const addExtra = asExtra || hasMain;
+    if (addExtra && extras.length >= MAX_EXTRA_IMAGES) {
+      message.warning('最多再加 2 张');
+      return false;
+    }
     uploadingRef.current = true;
     setSaving(true);
     try {
       const compressed = await compressImageForUpload(file);
-      const updated = await updateMaterialKnowledge(materialId, {
-        packQty: form.getFieldValue('packQty'),
-        alternateParts: form.getFieldValue('alternateParts'),
-        description: form.getFieldValue('description'),
-        imageFileName: compressed.fileName,
-        imageBase64: compressed.dataUrl,
-      });
-      setMaterial(updated);
-      message.success(compressed.compressed ? '图片已自动压缩并保存' : '图片已保存');
-      onSaved?.(updated);
+      if (addExtra) {
+        await persistKnowledge({
+          extraImages: extras,
+          extraImageFileName: compressed.fileName,
+          extraImageBase64: compressed.dataUrl,
+        });
+        message.success(compressed.compressed ? '已压缩并添加图片' : '已添加图片');
+      } else {
+        await persistKnowledge({
+          imageFileName: compressed.fileName,
+          imageBase64: compressed.dataUrl,
+        });
+        message.success(compressed.compressed ? '图片已自动压缩并保存' : '图片已保存');
+      }
     } catch (e) {
       message.error(e.message || '上传失败');
     } finally {
@@ -169,15 +251,24 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     uploadingRef.current = true;
     setSaving(true);
     try {
-      const updated = await updateMaterialKnowledge(materialId, {
-        packQty: form.getFieldValue('packQty'),
-        alternateParts: form.getFieldValue('alternateParts'),
-        description: form.getFieldValue('description'),
-        imagePath: null,
-      });
-      setMaterial(updated);
+      await persistKnowledge({ imagePath: null });
       message.success('已删除图片，可重新粘贴');
-      onSaved?.(updated);
+    } catch (e) {
+      message.error(e.message || '删除失败');
+    } finally {
+      setSaving(false);
+      uploadingRef.current = false;
+    }
+  }
+
+  async function removeExtra(path) {
+    if (!materialId || uploadingRef.current) return;
+    const extras = materialRef.current?.knowledge?.extraImages || [];
+    uploadingRef.current = true;
+    setSaving(true);
+    try {
+      await persistKnowledge({ extraImages: extras.filter((p) => p !== path) });
+      message.success('已删除');
     } catch (e) {
       message.error(e.message || '删除失败');
     } finally {
@@ -231,6 +322,8 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   const identitySpec = watchSpec || material?.spec || '-';
   const identityPkg = watchPackage || material?.package || '-';
   const identitySub = watchSubcategory || material?.subcategory || '-';
+  const identityBrand = watchBrand || material?.brand || '';
+  const identityStock = material?.quantity;
   const itemGap = { marginBottom: 8 };
 
   return (
@@ -254,15 +347,23 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
               }}
-              title={`${categoryLabel}/${identitySub}  ${identitySpec}  ${identityPkg}`}
+              title={[
+                categoryLabel ? `${categoryLabel}/${identitySub}` : identitySub,
+                identitySpec,
+                identityPkg,
+                identityBrand,
+                identityStock != null ? `库存 ${identityStock}` : '',
+              ]
+                .filter(Boolean)
+                .join(' ｜ ')}
             >
-              {categoryLabel
-                ? `${categoryLabel}/${identitySub}`
-                : identitySub}
+              {categoryLabel ? `${categoryLabel}/${identitySub}` : identitySub}
               {' ｜ '}
               {identitySpec}
               {' ｜ '}
               {identityPkg}
+              {identityBrand ? ` ｜ ${identityBrand}` : ''}
+              {identityStock != null ? ` ｜ 库存 ${identityStock}` : ''}
             </div>
           </div>
         ) : (
@@ -365,119 +466,223 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: '168px 1fr',
-              gap: 12,
+              gridTemplateColumns: 'auto minmax(140px, 1fr) minmax(140px, 1fr)',
+              gap: 10,
               alignItems: 'start',
               marginBottom: 8,
             }}
           >
             <Form.Item label="图片" style={itemGap}>
-              <div
-                ref={pasteZoneRef}
-                tabIndex={0}
-                onClick={() => pasteZoneRef.current?.focus()}
-                onPaste={(e) => {
-                  if (!canEdit) return;
-                  const file = takeImageFromClipboard(e.clipboardData);
-                  if (!file) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  uploadImage(file);
-                }}
-                onDragOver={(e) => {
-                  if (!canEdit) return;
-                  e.preventDefault();
-                  setPasteHover(true);
-                }}
-                onDragLeave={() => setPasteHover(false)}
-                onDrop={(e) => {
-                  if (!canEdit) return;
-                  e.preventDefault();
-                  setPasteHover(false);
-                  const file = e.dataTransfer?.files?.[0];
-                  if (file && file.type.startsWith('image/')) {
-                    uploadImage(file);
-                  } else {
-                    message.warning('请拖入图片文件');
-                  }
-                }}
-                style={{
-                  padding: 8,
-                  borderRadius: 8,
-                  border: `1px dashed ${pasteHover ? '#1f4e79' : '#d9d9d9'}`,
-                  background: pasteHover ? '#f0f5fa' : '#fafafa',
-                  outline: 'none',
-                  cursor: canEdit ? 'pointer' : 'default',
-                }}
-              >
-                {imageUrl ? (
-                  <Image
-                    src={imageUrl}
-                    width={148}
-                    height={100}
-                    style={{
-                      objectFit: 'contain',
-                      background: '#fff',
-                      borderRadius: 4,
-                      display: 'block',
-                    }}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      width: 148,
-                      height: 100,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      background: '#fff',
-                      borderRadius: 4,
-                      color: '#999',
-                      fontSize: 12,
-                      textAlign: 'center',
-                      padding: 6,
-                    }}
-                  >
-                    {canEdit ? 'Ctrl+V 粘贴' : '暂无图片'}
-                  </div>
-                )}
-                {canEdit ? (
-                  <Space size={6} wrap style={{ marginTop: 6 }}>
+              <Image.PreviewGroup>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <div
+                  ref={pasteZoneRef}
+                  tabIndex={0}
+                  onClick={() => pasteZoneRef.current?.focus()}
+                  onPaste={(e) => {
+                    if (!canEdit) return;
+                    const file = takeImageFromClipboard(e.clipboardData);
+                    if (!file) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    uploadImage(file, false);
+                  }}
+                  onDragOver={(e) => {
+                    if (!canEdit) return;
+                    e.preventDefault();
+                    setPasteHover(true);
+                  }}
+                  onDragLeave={() => setPasteHover(false)}
+                  onDrop={(e) => {
+                    if (!canEdit) return;
+                    e.preventDefault();
+                    setPasteHover(false);
+                    const file = e.dataTransfer?.files?.[0];
+                    if (file && file.type.startsWith('image/')) {
+                      uploadImage(file, false);
+                    } else {
+                      message.warning('请拖入图片文件');
+                    }
+                  }}
+                  style={{
+                    padding: 6,
+                    borderRadius: 8,
+                    border: `1px dashed ${pasteHover ? '#1f4e79' : '#d9d9d9'}`,
+                    background: pasteHover ? '#f0f5fa' : '#fafafa',
+                    outline: 'none',
+                    cursor: canEdit ? 'pointer' : 'default',
+                  }}
+                >
+                  {imageUrl ? (
+                    <div style={{ position: 'relative' }}>
+                      <Image
+                        src={imageUrl}
+                        width={THUMB.width}
+                        height={THUMB.height}
+                        style={{
+                          objectFit: 'contain',
+                          background: '#fff',
+                          borderRadius: 4,
+                          display: 'block',
+                        }}
+                      />
+                      {canEdit ? (
+                        <Popconfirm
+                          title="删除这张图片？"
+                          okText="删除"
+                          okButtonProps={{ danger: true }}
+                          onConfirm={removeImage}
+                        >
+                          <Button
+                            danger
+                            size="small"
+                            loading={saving}
+                            style={{ position: 'absolute', right: 2, top: 2, padding: '0 6px' }}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            删
+                          </Button>
+                        </Popconfirm>
+                      ) : null}
+                    </div>
+                  ) : (
                     <Upload
                       accept="image/*"
                       maxCount={1}
                       showUploadList={false}
-                      beforeUpload={uploadImage}
+                      beforeUpload={(file) => uploadImage(file, false)}
+                      disabled={!canEdit}
                     >
-                      <Button loading={saving} size="small">
-                        {imageUrl ? '更换' : '选择'}
-                      </Button>
-                    </Upload>
-                    {imageUrl ? (
-                      <Popconfirm
-                        title="删除这张图片？"
-                        okText="删除"
-                        okButtonProps={{ danger: true }}
-                        onConfirm={removeImage}
+                      <div
+                        style={{
+                          width: THUMB.width,
+                          height: THUMB.height,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          background: '#fff',
+                          borderRadius: 4,
+                          color: '#999',
+                          fontSize: 12,
+                          textAlign: 'center',
+                          padding: 6,
+                        }}
                       >
-                        <Button danger size="small" loading={saving}>
-                          删除
-                        </Button>
-                      </Popconfirm>
-                    ) : null}
-                  </Space>
+                        {canEdit ? 'Ctrl+V 粘贴' : '暂无图片'}
+                      </div>
+                    </Upload>
+                  )}
+                </div>
+                  {(material.knowledge?.extraImages || []).map((p) => (
+                    <div key={p} style={{ position: 'relative' }}>
+                      <Image
+                        src={fileUrl(p)}
+                        width={THUMB.width}
+                        height={THUMB.height}
+                        style={{
+                          objectFit: 'contain',
+                          background: '#fafafa',
+                          border: '1px solid #f0f0f0',
+                          borderRadius: 8,
+                          display: 'block',
+                        }}
+                      />
+                      {canEdit ? (
+                        <Popconfirm
+                          title="删除这张图片？"
+                          okText="删除"
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => removeExtra(p)}
+                        >
+                          <Button
+                            danger
+                            size="small"
+                            loading={saving}
+                            style={{ position: 'absolute', right: 2, top: 2, padding: '0 6px' }}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            删
+                          </Button>
+                        </Popconfirm>
+                      ) : null}
+                    </div>
+                  ))}
+                {canEdit && imageUrl && (material.knowledge?.extraImages || []).length < MAX_EXTRA_IMAGES ? (
+                  <Upload
+                    accept="image/*"
+                    maxCount={1}
+                    showUploadList={false}
+                    beforeUpload={(file) => uploadImage(file, true)}
+                  >
+                    <div
+                      ref={plusZoneRef}
+                      tabIndex={0}
+                      role="button"
+                      title="粘贴或点击再加一张"
+                      onPaste={(e) => {
+                        const file = takeImageFromClipboard(e.clipboardData);
+                        if (!file) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        uploadImage(file, true);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const file = e.dataTransfer?.files?.[0];
+                        if (file && file.type.startsWith('image/')) {
+                          uploadImage(file, true);
+                        }
+                      }}
+                      style={{
+                        width: THUMB.width,
+                        height: THUMB.height,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 4,
+                        border: '1px dashed #bfbfbf',
+                        borderRadius: 8,
+                        background: '#fafafa',
+                        color: '#8c8c8c',
+                        cursor: 'pointer',
+                        outline: 'none',
+                      }}
+                    >
+                      <PlusOutlined style={{ fontSize: 22 }} />
+                      <span style={{ fontSize: 11 }}>粘贴</span>
+                    </div>
+                  </Upload>
                 ) : null}
               </div>
+              </Image.PreviewGroup>
             </Form.Item>
-            <div>
-              <Form.Item name="alternateParts" label="替代料" style={itemGap}>
-                <Input.TextArea rows={2} placeholder="可互换料号/型号及兼容条件" />
-              </Form.Item>
-              <Form.Item name="description" label="说明（用途 / 外观）" style={itemGap}>
-                <Input.TextArea rows={2} placeholder="这个料是什么、有什么用、长什么样" />
-              </Form.Item>
-            </div>
+            <Form.Item name="alternateParts" label="替代料" style={itemGap}>
+              <Input.TextArea rows={5} placeholder="可互换料号/型号及兼容条件" />
+            </Form.Item>
+            <Form.Item name="description" label="说明（用途 / 外观）" style={itemGap}>
+              <Input.TextArea rows={5} placeholder="这个料是什么、有什么用、长什么样" />
+            </Form.Item>
           </div>
+
+          {materialId ? (
+            <MaterialConfusionPanel
+              materialId={materialId}
+              current={{
+                materialCode: material.materialCode,
+                materialName: watchSubcategory || material.subcategory || material.materialName,
+                spec: watchSpec || material.spec,
+                brand: watchBrand || material.brand,
+                package: watchPackage || material.package,
+              }}
+              canEdit={canEdit}
+            />
+          ) : null}
 
           <div style={{ marginBottom: 4 }}>
             <Text strong>BOM 引用</Text>

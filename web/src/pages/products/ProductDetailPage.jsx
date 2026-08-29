@@ -6,6 +6,7 @@ import { fetchBoms, updateBom } from '../../api/boms';
 import { fetchProduct, fetchProducts, updateProductComponents } from '../../api/products';
 import { useAuth } from '../../auth/AuthContext';
 import MaterialArchiveModal from '../materials/MaterialArchiveModal';
+import { productKindTag } from '../../constants/productKinds';
 
 const { Title, Text } = Typography;
 
@@ -15,7 +16,7 @@ function stockImageUrl(path) {
 }
 
 /**
- * 产品详情：成品信息、关联 PCBA 照片、关联 BOM
+ * 产品详情：成品信息、库存照片、关联 BOM
  */
 export default function ProductDetailPage() {
   const { id } = useParams();
@@ -43,7 +44,7 @@ export default function ProductDetailPage() {
             qtyPer: c.qtyPer || 1,
           })),
         });
-        const asm = await fetchProducts({ kind: 'assembly', page: 1, pageSize: 200 });
+        const asm = await fetchProducts({ kind: 'board', page: 1, pageSize: 200 });
         setAssemblies(asm.list || []);
         setBoms([]);
         setUnboundBoms([]);
@@ -70,6 +71,7 @@ export default function ProductDetailPage() {
   if (!product) return null;
 
   const photo = stockImageUrl(product.stockImagePath);
+  const stockKind = product.kind === 'semi' ? '半成品' : 'PCBA';
 
   return (
     <div>
@@ -78,7 +80,7 @@ export default function ProductDetailPage() {
         <Title level={3} style={{ margin: 0 }}>
           {product.productCode} · {product.productName}
         </Title>
-        <Text type="secondary">{product.kind === 'project' ? '项目' : '单板'}</Text>
+        <Text type="secondary">{product.kindLabel || '单板'}</Text>
       </Space>
 
       <Card size="small" title="产品信息" style={{ marginBottom: 16 }} loading={loading}>
@@ -130,7 +132,7 @@ export default function ProductDetailPage() {
                 </div>
               )}
               <Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
-                照片来自成品 PCBA{product.stockMaterialCode ? ` ${product.stockMaterialCode}` : ''}
+                照片来自{stockKind}库存{product.stockMaterialCode ? ` ${product.stockMaterialCode}` : ''}
               </Text>
               {product.stockMaterialId ? (
                 <Button
@@ -139,11 +141,11 @@ export default function ProductDetailPage() {
                   style={{ padding: 0, height: 'auto' }}
                   onClick={() => setArchiveId(product.stockMaterialId)}
                 >
-                  打开 PCBA 档案
+                  打开{stockKind}档案
                 </Button>
               ) : (
                 <Text type="secondary" style={{ display: 'block', fontSize: 12 }}>
-                  保存产品后会自动生成同编码 PCBA
+                  保存产品后会自动生成同编码{stockKind}
                 </Text>
               )}
             </div>
@@ -159,14 +161,14 @@ export default function ProductDetailPage() {
                     : '未关联空板，请编辑产品选择同名 PCB'}
                 </Descriptions.Item>
                 <Descriptions.Item label="成品库存">
-                  {product.stockMaterialCode || '（保存产品后自动生成同编码 PCBA）'}
+                  {product.stockMaterialCode || '（保存产品后自动生成同编码成品库存）'}
                 </Descriptions.Item>
                 <Descriptions.Item label="备注" span={2}>
                   {product.remark || '-'}
                 </Descriptions.Item>
               </Descriptions>
               <Text type="secondary" style={{ display: 'block', marginTop: 8 }}>
-                锁单匹配 = BOM 零件 + 关联的 PCB 空板。成品贴回入库走同编码 PCBA，不占用空板库存编码。
+                锁单匹配 = BOM 零件 + 关联的 PCB 空板。贴回入库走同编码成品库存，不占用空板编码。
               </Text>
             </div>
           </div>
@@ -175,7 +177,7 @@ export default function ProductDetailPage() {
 
       {product.kind === 'project' ? (
         <Card
-          title="单板清单"
+          title="组成清单"
           extra={
             canEdit ? (
               <Button
@@ -188,7 +190,7 @@ export default function ProductDetailPage() {
                         items: (values.items || []).filter((it) => it?.assemblyId),
                       })
                     );
-                    message.success('单板清单已保存');
+                    message.success('组成清单已保存');
                   } catch (e) {
                     message.error(e.message || '保存失败');
                   }
@@ -200,14 +202,14 @@ export default function ProductDetailPage() {
           }
         >
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-            引用已有单板，不复制 BOM。同一块单板可被多个项目使用。
+            引用已有单板或半成品，不复制 BOM。底板用单板，核心板用半成品。同一块可被多个项目使用。
           </Text>
           <Alert
             type="info"
             showIcon
             style={{ marginBottom: 12 }}
-            message="这里选的是单板，不是 BOM。"
-            description="如果「F405飞翼」「AIO」本身就是要贴片的板，请回产品列表把它的类型改成「单板」，再到 BOM 里绑定。项目不能直接挂 BOM。"
+            message="这里选单板或半成品，不是 BOM。"
+            description="底板建「单板」，核心板建「半成品」，再挂 BOM。项目只负责把它们组成一套。"
           />
           <Form form={compForm} disabled={!canEdit}>
             <Form.List name="items">
@@ -218,16 +220,16 @@ export default function ProductDetailPage() {
                       <Form.Item
                         {...field}
                         name={[field.name, 'assemblyId']}
-                        rules={[{ required: true, message: '请选择单板' }]}
+                        rules={[{ required: true, message: '请选择单板或半成品' }]}
                       >
                         <Select
                           showSearch
                           optionFilterProp="label"
-                          placeholder="单板"
+                          placeholder="单板 / 半成品"
                           style={{ width: 360 }}
                           options={assemblies.map((a) => ({
                             value: a.id,
-                            label: `${a.productCode} ${a.productName}`,
+                            label: `[${productKindTag(a.kind)}] ${a.productCode} ${a.productName}`,
                           }))}
                         />
                       </Form.Item>
@@ -243,7 +245,7 @@ export default function ProductDetailPage() {
                   ))}
                   {canEdit ? (
                     <Button type="dashed" onClick={() => add({ qtyPer: 1 })}>
-                      增加单板
+                      增加单板 / 半成品
                     </Button>
                   ) : null}
                 </>
@@ -295,7 +297,7 @@ export default function ProductDetailPage() {
             loading={loading}
             dataSource={boms}
             pagination={false}
-            locale={{ emptyText: '暂无关联 BOM，请在 BOM 资料中导入并绑定本单板' }}
+            locale={{ emptyText: '暂无关联 BOM，请在 BOM 资料中导入并绑定' }}
             columns={[
               { title: 'BOM 名称', dataIndex: 'bomName' },
               {

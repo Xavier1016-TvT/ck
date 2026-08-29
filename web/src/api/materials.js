@@ -72,6 +72,30 @@ export function checkSimilarMaterial(payload) {
   });
 }
 
+export function fetchMaterialConfusion(id) {
+  return request(`/api/materials/${id}/confusion`);
+}
+
+export function markMaterialConfusion(id, relatedMaterialId, status = 'confused') {
+  return request(`/api/materials/${id}/confusion`, {
+    method: 'POST',
+    body: JSON.stringify({ relatedMaterialId, status }),
+  });
+}
+
+export function removeMaterialConfusion(id, relatedMaterialId) {
+  return request(`/api/materials/${id}/confusion/${relatedMaterialId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function lookupMaterialConfusion(materialIds) {
+  return request('/api/materials/confusion/lookup', {
+    method: 'POST',
+    body: JSON.stringify({ materialIds }),
+  });
+}
+
 export function deleteMaterial(id) {
   return request(`/api/materials/${id}`, {
     method: 'DELETE',

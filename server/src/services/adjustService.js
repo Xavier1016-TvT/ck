@@ -27,6 +27,7 @@ function mapOrder(row, items = []) {
       materialName: it.material_name,
       spec: it.spec,
       package: it.package,
+      brand: it.manufacturer || it.brand || null,
       bookQuantity: it.book_quantity,
       actualQuantity: it.actual_quantity,
       diffQuantity: Number(it.actual_quantity) - Number(it.book_quantity),
@@ -40,7 +41,7 @@ function mapOrder(row, items = []) {
 function loadItems(orderId) {
   return getDb()
     .prepare(
-      `SELECT ai.*, m.material_code, m.material_name, m.spec, m.package,
+      `SELECT ai.*, m.material_code, m.material_name, m.spec, m.package, m.manufacturer,
               IFNULL(inv.quantity, 0) AS current_qty
        FROM adjust_items ai
        JOIN materials m ON m.id = ai.material_id

@@ -10,7 +10,7 @@ const GROUPS = [
   { key: 'production', label: '生产' },
   { key: 'purchases', label: '采购' },
   { key: 'materials', label: '物料' },
-  { key: 'products', label: '单板' },
+  { key: 'products', label: '单板 / 半成品' },
   { key: 'projects', label: '项目' },
   { key: 'suppliers', label: '供应商' },
 ];

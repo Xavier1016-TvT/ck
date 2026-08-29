@@ -1,6 +1,7 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { isDnpBomLine } from '../constants/bomDnp.js';
+import { resolveBomQuantity } from '../utils/bomDesignator.js';
 
 function normText(s) {
   return String(s || '')
@@ -163,8 +164,9 @@ function findAliasHits({ bomName, bomSpec, bomBrand, bomPackage }) {
  * 单行匹配
  * 0 料号（含 Comment 里写的编码）→ 1 型号+品牌 → 2 型号+规格（含 Footprint 宽松）
  * → 3 型号唯一 → 4 别名 → 5 型号多个候选
+ * @param {{ skipDnp?: boolean }} [opts] 出入库导入不识别 NC/不贴
  */
-function matchOneLine(raw, allMats, idx) {
+function matchOneLine(raw, allMats, idx, opts = {}) {
   const lineNo = Number(raw.lineNo) || idx + 1;
   const bomName = raw.materialName != null ? String(raw.materialName).trim() : '';
   const bomSpec = raw.spec != null ? String(raw.spec).trim() : '';
@@ -172,19 +174,28 @@ function matchOneLine(raw, allMats, idx) {
   const bomPackage = raw.package != null ? String(raw.package).trim() : '';
   const materialCodeIn = raw.materialCode != null ? String(raw.materialCode).trim() : '';
   const quantityRaw = raw.quantityRaw ?? raw.qtyRaw ?? raw.quantity;
-  const quantity = Number(raw.quantity);
   const designator = raw.designator != null ? String(raw.designator).trim() : '';
   const remark = raw.remark != null ? String(raw.remark).trim() : '';
-  const dnp = isDnpBomLine({
-    ...raw,
-    quantityRaw,
-    spec: bomSpec,
-    bomSpec,
-    materialName: bomName,
-    bomName,
-    materialCode: materialCodeIn,
-    remark,
-  });
+  const dnp = opts.skipDnp
+    ? false
+    : isDnpBomLine({
+        ...raw,
+        quantityRaw,
+        spec: bomSpec,
+        bomSpec,
+        materialName: bomName,
+        bomName,
+        materialCode: materialCodeIn,
+        remark,
+      });
+
+  const quantity = opts.skipDnp
+    ? Number(raw.quantity)
+    : resolveBomQuantity({
+        designator,
+        quantity: raw.quantity,
+        dnp,
+      });
 
   const base = {
     lineNo,
@@ -329,6 +340,70 @@ export function previewBomMatch(body = {}) {
   return { lines, summary };
 }
 
+/**
+ * 出入库导入匹配预览（复用 BOM 对料规则，不识别 NC）
+ * 保留行上的供应商/送货单号/部门等业务字段
+ */
+export function previewStockMatch(body = {}) {
+  const items = body.items;
+  if (!Array.isArray(items) || !items.length) {
+    throw new AppError('导入明细不能为空', 400);
+  }
+  const allMats = loadAllMaterials();
+  const lines = items.map((it, idx) => {
+    const matched = matchOneLine(
+      {
+        lineNo: it.lineNo || idx + 1,
+        materialCode: it.materialCode || it.material_code || '',
+        materialName: it.materialName || '',
+        spec: it.spec || it.model || '',
+        brand: it.brand || '',
+        package: it.package || '',
+        quantity: it.quantity,
+        remark: it.remark || '',
+      },
+      allMats,
+      idx,
+      { skipDnp: true }
+    );
+    const supplierName =
+      (it.supplierName != null ? String(it.supplierName).trim() : '') ||
+      (it.supplier != null ? String(it.supplier).trim() : '') ||
+      null;
+    const expressNo =
+      (it.expressNo != null ? String(it.expressNo).trim() : '') ||
+      (it.deliveryNoteNo != null ? String(it.deliveryNoteNo).trim() : '') ||
+      null;
+    const department =
+      (it.department != null ? String(it.department).trim() : '') ||
+      (it.recipient != null ? String(it.recipient).trim() : '') ||
+      null;
+    const locationRemark =
+      (it.locationRemark != null ? String(it.locationRemark).trim() : '') ||
+      (it.location != null ? String(it.location).trim() : '') ||
+      null;
+    const brandIn =
+      (it.brand != null ? String(it.brand).trim() : '') || matched.bomBrand || null;
+
+    return {
+      ...matched,
+      supplierName,
+      expressNo,
+      department,
+      locationRemark,
+      brandIn,
+    };
+  });
+
+  const summary = {
+    total: lines.length,
+    auto: lines.filter((l) => l.status === 'auto').length,
+    multiple: lines.filter((l) => l.status === 'multiple').length,
+    notFound: lines.filter((l) => l.status === 'not_found').length,
+  };
+  return { lines, summary };
+}
+
 /** 保存 / 更新别名 */
 export function upsertMaterialAlias({
   bomName,
@@ -412,9 +487,14 @@ export function finalizeMatchedItems(rawItems) {
         saveAlias: false,
       };
     }
-    const quantity = Number(it.quantity);
+    const designator = it.designator ? String(it.designator).trim() : null;
+    const quantity = resolveBomQuantity({
+      designator,
+      quantity: it.quantity,
+      dnp: false,
+    });
     if (!Number.isFinite(quantity) || quantity <= 0) {
-      throw new AppError(`第 ${idx + 1} 行用量必须大于 0`, 400);
+      throw new AppError(`第 ${idx + 1} 行用量必须大于 0（有位号时按位号个数）`, 400);
     }
     let materialId = it.materialId != null ? Number(it.materialId) : null;
     let materialCode = String(it.materialCode || it.selectedMaterialCode || '').trim();
@@ -448,7 +528,7 @@ export function finalizeMatchedItems(rawItems) {
       materialId,
       materialCode,
       quantity,
-      designator: it.designator ? String(it.designator).trim() : null,
+      designator,
       remark: it.remark ? String(it.remark).trim() : null,
       matchStatus,
       saveAlias: it.saveAlias !== false,

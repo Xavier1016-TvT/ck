@@ -240,6 +240,16 @@ router.post('/:id/prep-list/recalc', authorize('admin', 'warehouse'), (req, res,
   }
 });
 
+/** 从单板最新 BOM 重建物料快照，并同步备料需求 */
+router.post('/:id/resync-bom', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const data = prepListService.resyncFromLatestBom(req.params.id);
+    return ok(res, data, '已从最新 BOM 同步到本生产单');
+  } catch (err) {
+    return next(err);
+  }
+});
+
 router.post('/:id/prep-list/print', authorize('admin', 'warehouse'), (req, res, next) => {
   try {
     return ok(res, prepListService.markPrepListPrinted(req.params.id), '已记录打印');

@@ -4,7 +4,6 @@ import {
   Form,
   Input,
   InputNumber,
-  Popconfirm,
   Select,
   Space,
   Typography,
@@ -22,6 +21,7 @@ import {
   updateInbound,
 } from '../../api/stock';
 import { useAuth } from '../../auth/AuthContext';
+import { openStockSimilarAlert } from '../../components/SimilarMaterialAlert';
 
 const { Title, Text } = Typography;
 
@@ -114,6 +114,20 @@ export default function InboundEditPage() {
       message.warning('请完善明细物料和数量');
       return;
     }
+    if (andConfirm) {
+      const ok = await openStockSimilarAlert({
+        items: items.map((it) => ({
+          materialId: it.materialId,
+          materialCode: it.materialCode,
+          materialName: it.materialName,
+          spec: it.spec,
+          package: it.package,
+          brand: it.brand,
+          quantity: it.quantity,
+        })),
+      });
+      if (!ok) return;
+    }
     const payload = {
       ...values,
       items: items.map((it) => ({
@@ -167,6 +181,7 @@ export default function InboundEditPage() {
                   patchRow(index, {
                     materialId: mid,
                     materialCode: mat?.materialCode || '',
+                    materialName: mat?.materialName || mat?.subcategory || '',
                     spec: mat?.spec || '',
                     package: mat?.package || '',
                     brand: mat?.brand || row.brand || '',
@@ -306,11 +321,9 @@ export default function InboundEditPage() {
               <Button loading={saving} onClick={() => save(false)}>
                 保存草稿
               </Button>
-              <Popconfirm title="确认入库并增加库存？" onConfirm={() => save(true)}>
-                <Button type="primary" loading={saving}>
+              <Button type="primary" loading={saving} onClick={() => save(true)}>
                   确认入库
                 </Button>
-              </Popconfirm>
             </>
           ) : null}
         </Space>

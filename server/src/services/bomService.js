@@ -5,11 +5,13 @@ import { isDnpBomLine } from '../constants/bomDnp.js';
 import {
   finalizeMatchedItems,
   previewBomMatch,
+  previewStockMatch,
   saveAliasesForItems,
+  upsertMaterialAlias,
 } from './bomMatchService.js';
 import { saveBase64File } from './uploadService.js';
 
-export { previewBomMatch };
+export { previewBomMatch, previewStockMatch, upsertMaterialAlias, finalizeMatchedItems, saveAliasesForItems };
 
 function mapBom(row, items = null) {
   if (!row) return null;
@@ -213,9 +215,9 @@ function insertBomRecord(db, data) {
 function assertAssemblyProduct(productId) {
   if (!productId) return;
   const p = getDb().prepare('SELECT id, kind, product_name FROM products WHERE id = ?').get(Number(productId));
-  if (!p) throw new AppError('关联单板不存在', 400);
+  if (!p) throw new AppError('关联产品不存在', 400);
   if ((p.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project) {
-    throw new AppError('BOM 只能挂在单板上，不能挂项目', 400);
+    throw new AppError('BOM 只能挂在单板或半成品上，不能挂项目', 400);
   }
 }
 

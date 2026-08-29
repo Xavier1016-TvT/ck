@@ -34,7 +34,9 @@ export async function request(path, options = {}) {
       headers,
     });
   } catch {
-    throw new Error('连不上后端，请稍后重试');
+    const err = new Error('连不上后端，请稍后重试');
+    err.offline = true;
+    throw err;
   }
 
   const text = await res.text();

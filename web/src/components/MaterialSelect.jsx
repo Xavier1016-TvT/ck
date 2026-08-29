@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Select, Spin } from 'antd';
 import { fetchMaterial, fetchMaterials } from '../api/materials';
+import { formatMaterialTitle } from '../utils/materialIdentity';
 
 function toOption(m) {
   return {
@@ -8,15 +9,16 @@ function toOption(m) {
     code: m.materialCode,
     spec: m.spec || '',
     package: m.package || '',
-    label: [m.materialCode, m.spec || '-', m.package || '-'].join('  '),
+    brand: m.brand || '',
+    quantity: m.quantity,
+    label: formatMaterialTitle(m),
     material: m,
   };
 }
 
 /**
  * 物料下拉（搜索编码/型号/规格）
- * 下拉列出编码 + 完整型号/规格；表格里选中后只显示编码。
- * onChange(materialId, materialObject)
+ * 下拉展示身份证：编码·型号 / 品牌·封装·库存；选中后表格里默认显示编码。
  */
 export default function MaterialSelect({
   value,
@@ -94,17 +96,20 @@ export default function MaterialSelect({
       popupMatchSelectWidth={false}
       listHeight={360}
       optionRender={(ori) => {
-        const m = ori.data?.material;
+        const m = ori.data?.material || {};
+        const brand = m.brand || m.manufacturer || '';
+        const pkg = m.package || '';
+        const qty = m.quantity ?? m.currentQty ?? m.stockQty;
         return (
-            <div style={{ lineHeight: 1.35, whiteSpace: 'normal', padding: '2px 0', userSelect: 'text' }}>
-              <div style={{ fontWeight: 600 }}>{m?.materialCode || ori.data?.code}</div>
-              <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
-                型号 {m?.spec || '-'}
-              </div>
-              <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
-                规格 {m?.package || '-'}
-              </div>
+          <div style={{ lineHeight: 1.35, whiteSpace: 'normal', padding: '2px 0', userSelect: 'text' }}>
+            <div style={{ fontWeight: 600 }}>{formatMaterialTitle(m)}</div>
+            <div style={{ color: 'rgba(0,0,0,0.55)', fontSize: 12, wordBreak: 'break-all' }}>
+              规格 {pkg || '-'}
+              {' · '}
+              品牌 {brand || '-'}
+              {qty !== undefined && qty !== null && qty !== '' ? ` · 库存 ${qty}` : ''}
             </div>
+          </div>
         );
       }}
       onSearch={handleSearch}

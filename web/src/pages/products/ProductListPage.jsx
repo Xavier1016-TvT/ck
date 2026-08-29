@@ -43,6 +43,7 @@ export default function ProductListPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [q, setQ] = useState('');
+  const [kind, setKind] = useState(undefined);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [generatingCode, setGeneratingCode] = useState(false);
@@ -52,7 +53,7 @@ export default function ProductListPage() {
   async function load() {
     setLoading(true);
     try {
-      const data = await fetchProducts({ page, pageSize, q });
+      const data = await fetchProducts({ page, pageSize, q, kind });
       setList(data.list || []);
       setTotal(data.total || 0);
     } catch (e) {
@@ -64,7 +65,7 @@ export default function ProductListPage() {
 
   useEffect(() => {
     load();
-  }, [page, pageSize]);
+  }, [page, pageSize, kind]);
 
   function openCreate() {
     setEditing(null);
@@ -82,8 +83,11 @@ export default function ProductListPage() {
   async function handleSuggestCode() {
     setGeneratingCode(true);
     try {
-      const category = form.getFieldValue('category') || 'PCBA';
-      const data = await suggestProductCode({ category });
+      const category = form.getFieldValue('kind') === 'semi' ? '半成品' : 'PCBA';
+      const data = await suggestProductCode({
+        kind: form.getFieldValue('kind'),
+        category,
+      });
       form.setFieldsValue({
         productCode: data.productCode,
         category: data.category || category,
@@ -123,9 +127,24 @@ export default function ProductListPage() {
         产品档案
       </Title>
       <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-        单板是一块要贴片的板（有 BOM、PCB、成品库存）。项目是整机或多项产品，只引用单板，不复制 BOM。
+        单板是底板这类要贴片的板（挂 BOM / PCB）。半成品一般是核心板，同样挂 BOM。项目是整机，引用单板和半成品，不复制 BOM。
       </Text>
       <Space wrap style={{ marginBottom: 16 }}>
+        <Select
+          allowClear
+          placeholder="类型"
+          value={kind}
+          onChange={(v) => {
+            setKind(v);
+            setPage(1);
+          }}
+          style={{ width: 140 }}
+          options={[
+            { value: 'assembly', label: '单板' },
+            { value: 'semi', label: '半成品' },
+            { value: 'project', label: '项目' },
+          ]}
+        />
         <Input
           allowClear
           placeholder="编码/名称"
@@ -243,35 +262,70 @@ export default function ProductListPage() {
             name="kind"
             label="类型"
             rules={[{ required: true, message: '请选择类型' }]}
-            extra="一块要贴片的板选「单板」。整机或多项产品才选「项目」。"
+            extra="底板选「单板」。核心板 / 模块选「半成品」。整机才选「项目」。"
           >
-            <Select options={PRODUCT_KIND_OPTIONS} />
-          </Form.Item>
-          <Form.Item name="category" label="分类" rules={[{ required: true, message: '请选择分类' }]}>
             <Select
-              options={[{ value: 'PCBA', label: 'PCBA' }]}
-              placeholder="PCBA"
+              options={PRODUCT_KIND_OPTIONS}
+              onChange={async (v) => {
+                const category = v === 'semi' ? '半成品' : 'PCBA';
+                form.setFieldsValue({ category });
+                if (v === 'project') return;
+                const code = String(form.getFieldValue('productCode') || '');
+                const prefixOk =
+                  (v === 'semi' && /^MD/i.test(code)) || (v === 'assembly' && /^A1/i.test(code));
+                if (prefixOk) return;
+                try {
+                  const data = await suggestProductCode({ kind: v, category });
+                  form.setFieldsValue({
+                    productCode: data.productCode,
+                    category: data.category || category,
+                  });
+                  if (code) {
+                    message.info(
+                      `已换成${v === 'semi' ? '半成品' : '单板'}编码 ${data.productCode}（可手改）`
+                    );
+                  }
+                } catch {
+                  /* 编码可稍后手动点生成 */
+                }
+              }}
             />
           </Form.Item>
-          <Form.Item label="产品编码" required extra={!editing ? '可采用自动生成（A10001…），也可手改' : undefined}>
+          <Form.Item
+            name="category"
+            label="分类"
+            extra={kindWatch === 'semi' ? '半成品固定为 MOD，编码 MD0001…' : '单板固定为 PCBA，编码 A10001…'}
+          >
+            <Select
+              disabled
+              options={
+                kindWatch === 'semi'
+                  ? [{ value: '半成品', label: '半成品（MOD）' }]
+                  : [{ value: 'PCBA', label: 'PCBA' }]
+              }
+            />
+          </Form.Item>
+          <Form.Item
+            label="产品编码"
+            required
+            extra={kindWatch === 'semi' ? '半成品用 MD 编码，可自动生成后手改' : '可采用自动生成（A10001…），也可手改'}
+          >
             <Space.Compact style={{ width: '100%' }}>
               <Form.Item
                 name="productCode"
                 noStyle
                 rules={[{ required: true, message: '请输入或生成产品编码' }]}
               >
-                <Input placeholder="如 A10001" />
+                <Input placeholder={kindWatch === 'semi' ? '如 MD0002' : '如 A10001'} />
               </Form.Item>
-              {!editing ? (
-                <Button
-                  type="primary"
-                  icon={<ThunderboltOutlined />}
-                  loading={generatingCode}
-                  onClick={handleSuggestCode}
-                >
-                  自动生成编码
-                </Button>
-              ) : null}
+              <Button
+                type="primary"
+                icon={<ThunderboltOutlined />}
+                loading={generatingCode}
+                onClick={handleSuggestCode}
+              >
+                自动生成编码
+              </Button>
             </Space.Compact>
           </Form.Item>
           <Form.Item name="productName" label="产品名称" rules={[{ required: true }]}>
@@ -297,7 +351,7 @@ export default function ProductListPage() {
             <Form.Item
               name="materialId"
               label="关联 PCB（空板）"
-              extra="BOM 一般不含空板。单板下单时会把这块 PCB 和 BOM 零件一起匹配库存。"
+              extra="BOM 一般不含空板。单板/半成品下单时会把这块 PCB 和 BOM 零件一起匹配库存。"
             >
               <MaterialSelect
                 category="pcb"
@@ -307,7 +361,7 @@ export default function ProductListPage() {
             </Form.Item>
           ) : (
             <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
-              项目本身没有 BOM / PCB。请到详情页维护它包含哪些单板。
+              项目本身没有 BOM / PCB。请到详情页维护它包含哪些单板、半成品。
             </Text>
           )}
           <Form.Item name="unit" label="单位">
@@ -318,7 +372,7 @@ export default function ProductListPage() {
           </Form.Item>
           {!editing && kindWatch !== 'project' ? (
             <Text type="secondary">
-              保存后仍会生成同编码「成品 PCBA」库存物料，仅用于贴回入库；关联物料请选 PCB 空板。
+              保存后会生成同编码成品库存物料：单板是 PCBA，半成品是 MOD。关联空板请选 PCB。
             </Text>
           ) : null}
         </Form>

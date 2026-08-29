@@ -19,6 +19,12 @@ function sumField(items, key) {
   return (items || []).reduce((s, r) => s + (Number(r[key]) || 0), 0);
 }
 
+function demandFulfilled(r) {
+  const remaining = Number(r.remainingQty);
+  if (Number.isFinite(remaining)) return remaining <= 1e-9;
+  return (Number(r.issuedQty) || 0) + 1e-9 >= (Number(r.bomQty) || 0);
+}
+
 export default function PrepListPrintPage() {
   const { id } = useParams();
   const [search] = useSearchParams();
@@ -50,7 +56,11 @@ export default function PrepListPrintPage() {
 
   const meta = PRINT_TEMPLATES[kind];
   const cols = useMemo(() => visibleFields(fields), [fields]);
-  const items = data?.items || [];
+  const replenish = (data?.sendCount || 0) > 0 || data?.nextIssueKind === 'replenish';
+  const items = useMemo(() => {
+    const all = data?.items || [];
+    return replenish ? all.filter((r) => !demandFulfilled(r)) : all;
+  }, [data, replenish]);
   const wo = data?.workOrder || {};
 
   function openConfig() {

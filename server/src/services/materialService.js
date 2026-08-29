@@ -13,6 +13,7 @@ import {
   resolvePackLetter,
 } from '../constants/categories.js';
 import { saveBase64File } from './uploadService.js';
+import { nextSerialFromCodes } from '../utils/codeSerial.js';
 
 function mapMaterial(row) {
   if (!row) return null;
@@ -31,12 +32,24 @@ function mapMaterial(row) {
     unit: row.unit,
     minStock: row.min_stock,
     status: row.status,
+    quantity: row.quantity != null ? Number(row.quantity) : undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     bomRefCount: row.bom_ref_count != null ? Number(row.bom_ref_count) : undefined,
     prodUseCount: row.prod_use_count != null ? Number(row.prod_use_count) : undefined,
     usageScore: row.usage_score != null ? Number(row.usage_score) : undefined,
   };
+}
+
+function parseExtraImages(raw) {
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
+    return Array.isArray(v)
+      ? v.map((p) => String(p || '').trim()).filter(Boolean).slice(0, 2)
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 function mapKnowledge(row) {
@@ -49,6 +62,7 @@ function mapKnowledge(row) {
       applications: '',
       packQty: '',
       imagePath: null,
+      extraImages: [],
       updatedAt: null,
     };
   }
@@ -60,6 +74,7 @@ function mapKnowledge(row) {
     applications: row.applications || '',
     packQty: row.pack_qty || '',
     imagePath: row.image_path || null,
+    extraImages: parseExtraImages(row.extra_images),
     updatedAt: row.updated_at || null,
   };
 }
@@ -455,7 +470,7 @@ function assertNoDuplicateContent(data, { excludeId = null, force = false } = {}
 }
 
 /**
- * 建议编码（与属性无关，按已有档案流水续编）：
+ * 建议编码（与属性无关）：同一前缀取最小空流水，如已有 PR0009 而没有 PR0001 则给 PR0001。
  * 大类字母 + 子类字母 + 4 位流水，如 PR0001 / PC0001 / B10001 / MD0001。
  * 电感、二极管、MOS、IC 中间加包装：PL-X0001、SI-T0001。
  */
@@ -526,19 +541,10 @@ function nextSerialForCodePrefix(prefix, { alsoProducts = false } = {}) {
       .all(like);
     rows.push(...productRows);
   }
-
-  let max = 0;
-  const re = new RegExp(
-    `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`,
-    'i'
+  return nextSerialFromCodes(
+    rows.map((row) => row.code),
+    prefix
   );
-  for (const row of rows) {
-    const m = String(row.code || '').match(re);
-    if (!m) continue;
-    const n = Number(m[1]);
-    if (Number.isFinite(n) && n > max) max = n;
-  }
-  return max + 1;
 }
 
 /** 编码是否已存在（唯一 ID 校验） */
@@ -631,6 +637,7 @@ export function listMaterials(query = {}) {
   const rows = db
     .prepare(
       `SELECT m.*,
+         IFNULL((SELECT i.quantity FROM inventory i WHERE i.material_id = m.id), 0) AS quantity,
          (SELECT COUNT(*) FROM bom_items bi
            WHERE bi.material_id = m.id OR UPPER(bi.material_code) = UPPER(m.material_code)
          ) AS bom_ref_count,
@@ -736,7 +743,11 @@ export function listMaterialFilterOptions(query = {}) {
 
 export function getMaterialById(id) {
   const row = getDb()
-    .prepare('SELECT * FROM materials WHERE id = ?')
+    .prepare(
+      `SELECT m.*,
+         IFNULL((SELECT i.quantity FROM inventory i WHERE i.material_id = m.id), 0) AS quantity
+       FROM materials m WHERE m.id = ?`
+    )
     .get(Number(id));
   if (!row) throw new AppError('物料不存在', 404);
   ensureKnowledgeRow(row.id);
@@ -776,6 +787,20 @@ export function updateMaterialKnowledge(id, body = {}) {
   }
 
   const kn = loadKnowledge(mid);
+  let extras = parseExtraImages(kn.extra_images);
+  if (Array.isArray(body.extraImages)) {
+    extras = parseExtraImages(JSON.stringify(body.extraImages));
+  }
+  if (body.extraImageBase64) {
+    if (extras.length >= 2) throw new AppError('最多再加 2 张图片', 400);
+    const saved = saveBase64File(
+      'material-images',
+      body.extraImageFileName || 'material.jpg',
+      body.extraImageBase64
+    );
+    if (saved) extras.push(saved);
+  }
+
   getDb()
     .prepare(
       `UPDATE material_knowledge SET
@@ -786,6 +811,7 @@ export function updateMaterialKnowledge(id, body = {}) {
         applications = ?,
         pack_qty = ?,
         image_path = ?,
+        extra_images = ?,
         updated_at = datetime('now', 'localtime')
        WHERE material_id = ?`
     )
@@ -797,6 +823,7 @@ export function updateMaterialKnowledge(id, body = {}) {
       body.applications !== undefined ? body.applications : kn.applications,
       body.packQty !== undefined ? (body.packQty != null ? String(body.packQty).trim() : null) : kn.pack_qty,
       imagePath !== undefined ? imagePath : kn.image_path,
+      JSON.stringify(extras),
       mid
     );
   return getMaterialById(mid);

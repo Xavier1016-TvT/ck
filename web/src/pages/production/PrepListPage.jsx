@@ -9,6 +9,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Tag,
@@ -25,6 +26,7 @@ import {
   fetchPurchaseRequestPreview,
   fetchWorkOrders,
   generatePrepList,
+  resyncBomFromLatest,
   saveWorkOrderLocks,
   submitPurchaseRequest,
   transferWorkOrderLock,
@@ -51,6 +53,13 @@ const STATUS_COLOR = {
 
 function canKit(r) {
   return !r.unmatched && Number(r.canSendQty) > 0;
+}
+
+/** 已发出数量已覆盖 BOM 需求，补料时不再列出，避免和待补物料看混 */
+function demandFulfilled(r) {
+  const remaining = Number(r.remainingQty);
+  if (Number.isFinite(remaining)) return remaining <= 1e-9;
+  return (Number(r.issuedQty) || 0) + 1e-9 >= (Number(r.bomQty) || 0);
 }
 
 function uniqueTextOptions(values) {
@@ -187,6 +196,14 @@ export default function PrepListPage() {
   const wo = data?.workOrder;
   const replenish = (data?.sendCount || 0) > 0 || data?.nextIssueKind === 'replenish';
   const locked = !canEdit || !!wo?.closed;
+  const visibleLines = useMemo(
+    () => (replenish ? lines.filter((r) => !demandFulfilled(r)) : lines),
+    [lines, replenish]
+  );
+  const fulfilledCount = useMemo(
+    () => (replenish ? lines.filter((r) => demandFulfilled(r)).length : 0),
+    [lines, replenish]
+  );
 
   function patchLine(lineId, patch) {
     setLines((prev) =>
@@ -228,6 +245,26 @@ export default function PrepListPage() {
     }
   }
 
+  async function syncLatestBom() {
+    setSaving(true);
+    try {
+      const saved = await resyncBomFromLatest(id);
+      if (saved?.items) {
+        setData(saved);
+        setLines(saved.items || []);
+        setDirty(false);
+        loadBatches(saved.items || []);
+      } else {
+        await load();
+      }
+      message.success('已从最新 BOM 同步');
+    } catch (e) {
+      message.error(e.message || '同步失败');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function onConfirmSend() {
     let values;
     try {
@@ -241,7 +278,7 @@ export default function PrepListPage() {
       expressNo: values.expressNo,
       items: (current?.items || lines).map((r) => ({
         id: r.id,
-        actualQty: r.actualQty,
+        actualQty: replenish && demandFulfilled(r) ? 0 : r.actualQty,
         brand: r.brand,
         remark: r.remark,
         batchId: r.batchId || null,
@@ -406,9 +443,12 @@ export default function PrepListPage() {
     }
   }
 
-  const kitableCount = useMemo(() => lines.filter((r) => canKit(r)).length, [lines]);
-  const kitCheckedCount = useMemo(() => lines.filter((r) => canKit(r) && r.kitChecked).length, [lines]);
-  const skipCount = useMemo(() => lines.filter((r) => !canKit(r)).length, [lines]);
+  const kitableCount = useMemo(() => visibleLines.filter((r) => canKit(r)).length, [visibleLines]);
+  const kitCheckedCount = useMemo(
+    () => visibleLines.filter((r) => canKit(r) && r.kitChecked).length,
+    [visibleLines]
+  );
+  const skipCount = useMemo(() => visibleLines.filter((r) => !canKit(r)).length, [visibleLines]);
 
   if (!data || !wo) return null;
 
@@ -427,7 +467,9 @@ export default function PrepListPage() {
 
       <Space wrap size="large" style={{ marginBottom: 12 }}>
         <Text>
-          <Text type="secondary">BOM需求</Text> {lines.length} 种 / 计划 {wo.planQty}
+          <Text type="secondary">{replenish ? '待补料' : 'BOM需求'}</Text>{' '}
+          {replenish ? visibleLines.length : lines.length} 种
+          {replenish ? ` / BOM ${lines.length} 种` : ''} / 计划 {wo.planQty}
         </Text>
         <Text>
           <Text type="secondary">库存/锁定参考</Text> 已锁 {data.lockedKindCount || 0} 种
@@ -479,7 +521,9 @@ export default function PrepListPage() {
                       {c.materialCode}
                       {c.type === 'added'
                         ? ` 新增需求 ${c.newBomQty}`
-                        : ` 需求 ${c.oldBomQty} → ${c.newBomQty}，当前实际寄送 ${c.actualQty ?? '-'}`}
+                        : c.type === 'removed'
+                          ? ` 已从 BOM 移除（原需求 ${c.oldBomQty}），当前实际寄送 ${c.actualQty ?? '-'}`
+                          : ` 需求 ${c.oldBomQty} → ${c.newBomQty}，当前实际寄送 ${c.actualQty ?? '-'}`}
                     </li>
                   ))}
                 </ul>
@@ -499,6 +543,16 @@ export default function PrepListPage() {
           <Button loading={saving} onClick={openBuyDrawer}>
             采购缺料
           </Button>
+        ) : null}
+        {canEdit && !wo?.closed && data?.status !== 'done' ? (
+          <Popconfirm
+            title="从最新 BOM 同步？"
+            description="按单板当前最新 BOM 重建需求。已填实际寄送和备注会保留，请核对后再寄送。"
+            onConfirm={syncLatestBom}
+            okText="同步"
+          >
+            <Button loading={saving}>从最新 BOM 同步</Button>
+          </Popconfirm>
         ) : null}
         <Dropdown
           menu={{
@@ -531,20 +585,24 @@ export default function PrepListPage() {
             {data.needReconfirm ? '保存并确认' : '保存'}
           </Button>
         ) : null}
-        <Button icon={<DownloadOutlined />} onClick={() => exportPrepExcel(wo, lines)}>
+        <Button icon={<DownloadOutlined />} onClick={() => exportPrepExcel(wo, visibleLines)}>
           导出 Excel
         </Button>
         <Text type="secondary">
           已配 {kitCheckedCount} / {kitableCount}　不寄 {skipCount}
+          {fulfilledCount > 0 ? `　已发齐 ${fulfilledCount} 种不显示` : ''}
         </Text>
       </Space>
 
       <Table
         rowKey="id"
         size="small"
-        dataSource={lines}
+        dataSource={visibleLines}
         pagination={false}
-        scroll={{ x: 1540 }}
+        locale={{
+          emptyText: replenish ? '需求量已全部发齐，没有待补物料' : '暂无备料物料',
+        }}
+        scroll={{ x: replenish ? 1700 : 1540 }}
         expandable={{
           rowExpandable: (r) => (r.sources || []).length > 1,
           expandedRowRender: (r) => (
@@ -575,6 +633,22 @@ export default function PrepListPage() {
             width: 90,
             render: (v, r) => (r.unmatched ? '-' : Number(v) || 0),
           },
+          ...(replenish
+            ? [
+                {
+                  title: '已出库',
+                  dataIndex: 'issuedQty',
+                  width: 80,
+                  render: (v) => Number(v) || 0,
+                },
+                {
+                  title: '待补',
+                  dataIndex: 'remainingQty',
+                  width: 80,
+                  render: (v) => Number(v) || 0,
+                },
+              ]
+            : []),
           {
             title: replenish ? '本次补料' : '实际寄送',
             dataIndex: 'actualQty',

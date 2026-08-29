@@ -18,6 +18,17 @@ export function fetchInventoryFilterOptions() {
   return request('/api/inventory/filter-options');
 }
 
+export function fetchLocationUpdateBatches(params) {
+  return request(withQuery('/api/inventory/location-update/batches', params));
+}
+
+export function updateBatchLocations(payload) {
+  return request('/api/inventory/location-update', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchMaterialBatches(materialId, params = {}) {
   return request(withQuery(`/api/inventory/${materialId}/batches`, params));
 }
@@ -55,6 +66,20 @@ export function importInbound(payload) {
   });
 }
 
+export function previewInboundMatch(payload) {
+  return request('/api/inbounds/match-preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createInboundFromMatch(payload) {
+  return request('/api/inbounds/from-match', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchOutbounds(params) {
   return request(withQuery('/api/outbounds', params));
 }
@@ -75,6 +100,20 @@ export function deleteOutbound(id) {
 }
 export function importOutbound(payload) {
   return request('/api/outbounds/import', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function previewOutboundMatch(payload) {
+  return request('/api/outbounds/match-preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function createOutboundFromMatch(payload) {
+  return request('/api/outbounds/from-match', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

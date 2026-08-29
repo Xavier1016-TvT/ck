@@ -148,10 +148,25 @@ export function applyInboundToBatch({
   return { batchId, lotNo: lot, afterQty: after, txnId };
 }
 
-/**
- * 出库 FIFO：按入库日期扣批，可选写出库分配
- * 返回 { afterQty, allocs: [{ batchId, lotNo, quantity, beforeQty, afterQty }] }
- */
+/** 入库没填备注或填 0：算出库时的「默认」批次 */
+export function isDefaultInboundRemark(v) {
+  if (v == null) return true;
+  const s = String(v).trim();
+  return s === '' || s === '0';
+}
+
+const INBOUND_REMARK_SQL = `COALESCE(
+  ii.remark,
+  (
+    SELECT st.remark
+    FROM stock_txn_batch_lines bl
+    JOIN stock_transactions st ON st.id = bl.txn_id
+    WHERE bl.batch_id = b.id AND st.direction = 1
+    ORDER BY st.id ASC
+    LIMIT 1
+  )
+)`;
+
 export function applyOutboundFifo({
   materialId,
   quantity,
@@ -162,6 +177,8 @@ export function applyOutboundFifo({
   operatorId,
   remark,
   txnType = 'outbound',
+  inboundRemarkMatch,
+  inboundBrandMatch,
 }) {
   const needQty = Number(quantity);
   if (!Number.isFinite(needQty) || needQty <= 0) {
@@ -175,13 +192,30 @@ export function applyOutboundFifo({
     throw new AppError(`库存不足，当前 ${before}，本次需出库 ${needQty}`, 400);
   }
 
-  const batches = db
+  const rows = db
     .prepare(
-      `SELECT id, lot_no, remaining_qty FROM inventory_batches
-       WHERE material_id = ? AND remaining_qty > 0
-       ORDER BY inbound_date ASC, id ASC`
+      `SELECT b.id, b.lot_no, b.remaining_qty,
+              ${INBOUND_REMARK_SQL} AS inbound_remark,
+              ii.brand AS inbound_brand
+       FROM inventory_batches b
+       LEFT JOIN inbound_items ii ON ii.id = b.inbound_item_id
+       WHERE b.material_id = ? AND b.remaining_qty > 0
+       ORDER BY b.inbound_date ASC, b.id ASC`
     )
     .all(mid);
+
+  let batches = rows;
+  if (inboundBrandMatch != null && String(inboundBrandMatch).trim() !== '') {
+    const want = String(inboundBrandMatch).trim();
+    batches = rows.filter((b) => String(b.inbound_brand || '').trim() === want);
+  } else if (inboundRemarkMatch === 'default') {
+    batches = rows.filter(
+      (b) => isDefaultInboundRemark(b.inbound_remark) && isDefaultInboundRemark(b.inbound_brand)
+    );
+  } else if (inboundRemarkMatch != null && String(inboundRemarkMatch).trim() !== '') {
+    const want = String(inboundRemarkMatch).trim();
+    batches = rows.filter((b) => String(b.inbound_remark || '').trim() === want);
+  }
 
   let left = needQty;
   const allocs = [];
@@ -220,6 +254,18 @@ export function applyOutboundFifo({
   }
 
   if (left > 0) {
+    if (inboundBrandMatch) {
+      throw new AppError(`品牌「${inboundBrandMatch}」对应批次剩余不足，仍差 ${left}`, 400);
+    }
+    if (inboundRemarkMatch === 'default') {
+      throw new AppError(
+        `默认批次剩余不足，仍差 ${left}（有品牌或特殊备注的批次请先选品牌/备注）`,
+        400
+      );
+    }
+    if (inboundRemarkMatch) {
+      throw new AppError(`备注「${inboundRemarkMatch}」对应批次剩余不足，仍差 ${left}`, 400);
+    }
     throw new AppError(`库存批次不足，仍差 ${left}`, 400);
   }
 
@@ -356,6 +402,8 @@ export function applyOutbound({
   operatorId,
   remark,
   txnType = 'outbound',
+  inboundRemarkMatch,
+  inboundBrandMatch,
 }) {
   if (batchId) {
     return applyOutboundFromBatch({
@@ -381,6 +429,8 @@ export function applyOutbound({
     operatorId,
     remark,
     txnType,
+    inboundRemarkMatch,
+    inboundBrandMatch,
   });
 }
 

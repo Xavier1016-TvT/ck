@@ -64,11 +64,19 @@ export function openCodeExistsModal({ code, material, input = {} }) {
 
 /**
  * 保存前重复/相似检测弹窗
+ * @param {'create'|'update'} [intent]
  * @returns {Promise<{ action: 'use'|'modify'|'continue', material?: object }>}
  */
-export function openMaterialDuplicateModal({ matchLevel, duplicates = [], similar = [], input = {} }) {
+export function openMaterialDuplicateModal({
+  matchLevel,
+  duplicates = [],
+  similar = [],
+  input = {},
+  intent = 'create',
+}) {
   const hits = [...(duplicates || []), ...(similar || [])];
   const isStrong = matchLevel === 'strong' || (duplicates && duplicates.length > 0);
+  const isUpdate = intent === 'update';
   let selectedKey = hits[0]?.id;
 
   return new Promise((resolve) => {
@@ -89,12 +97,16 @@ export function openMaterialDuplicateModal({ matchLevel, duplicates = [], simila
         <div>
           <Paragraph type={isStrong ? 'danger' : 'warning'} style={{ marginBottom: 8 }}>
             {isStrong
-              ? '当前录入与已有档案在「型号 + 属性 + 规格」上完全一致，建议使用已有编码。'
-              : '当前录入的型号与已有档案相近，请核对后选择。'}
+              ? isUpdate
+                ? '保存后的内容与另一条档案在「型号 + 属性 + 规格」上完全一致。若只是改属性区分，请确认两边属性已不同；确认无误可仍然保存。'
+                : '当前录入与已有档案在「型号 + 属性 + 规格」上完全一致，建议使用已有编码。'
+              : isUpdate
+                ? '型号与已有档案相同或相近。改属性来区分是允许的，核对后可仍然保存。'
+                : '当前录入的型号与已有档案相近，请核对后选择。'}
           </Paragraph>
           <Paragraph type="secondary" style={{ marginBottom: 8 }}>
-            当前新增：型号 {input.spec || '-'}　属性 {input.brand || '-'}　规格 {input.package || '-'}　子分类{' '}
-            {input.subcategory || input.materialName || '-'}
+            当前{isUpdate ? '保存' : '新增'}：型号 {input.spec || '-'}　属性 {input.brand || '-'}　规格{' '}
+            {input.package || '-'}　子分类 {input.subcategory || input.materialName || '-'}
             {input.remark ? `　备注 ${input.remark}` : ''}
           </Paragraph>
           <Table
@@ -138,18 +150,20 @@ export function openMaterialDuplicateModal({ matchLevel, duplicates = [], simila
           >
             返回修改
           </Button>
-          <Button
-            type="primary"
-            ghost
-            disabled={!hits.length}
-            onClick={() => {
-              const picked = hits.find((h) => h.id === selectedKey) || hits[0];
-              instance.destroy();
-              finish({ action: 'use', material: picked || null });
-            }}
-          >
-            查看已有物料
-          </Button>
+          {!isUpdate ? (
+            <Button
+              type="primary"
+              ghost
+              disabled={!hits.length}
+              onClick={() => {
+                const picked = hits.find((h) => h.id === selectedKey) || hits[0];
+                instance.destroy();
+                finish({ action: 'use', material: picked || null });
+              }}
+            >
+              查看已有物料
+            </Button>
+          ) : null}
           <Button
             type="primary"
             onClick={() => {
@@ -157,7 +171,7 @@ export function openMaterialDuplicateModal({ matchLevel, duplicates = [], simila
               finish({ action: 'continue' });
             }}
           >
-            仍然新增
+            {isUpdate ? '仍然保存' : '仍然新增'}
           </Button>
         </Space>
       ),

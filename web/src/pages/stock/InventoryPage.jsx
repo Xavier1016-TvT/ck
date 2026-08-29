@@ -18,6 +18,7 @@ import {
   ExportOutlined,
   UploadOutlined,
   UnorderedListOutlined,
+  EnvironmentOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -36,6 +37,7 @@ import {
   normalizeFilterValues,
   optionColumnFilterProps,
 } from '../../components/optionColumnFilter';
+import LocationUpdateModal from '../../components/LocationUpdateModal';
 
 const { Title, Paragraph, Text } = Typography;
 
@@ -100,6 +102,7 @@ export default function InventoryPage() {
     page: 1,
     pageSize: 20,
   });
+  const [locationUpdateOpen, setLocationUpdateOpen] = useState(false);
 
   useEffect(() => {
     fetchCategories().then(setCategories).catch(() => {});
@@ -546,9 +549,16 @@ export default function InventoryPage() {
             只显示当前数量大于 0 的物料。账面库存是实物账，锁定是生产单占用参考（不扣账、不限制出库），可用 = 账面 − 未关闭单锁定。表头可勾选筛选。
           </Paragraph>
         </div>
-        <Button icon={<UnorderedListOutlined />} onClick={() => navigate('/stock-transactions')}>
-          库存流水
-        </Button>
+        <Space>
+          {canEdit ? (
+            <Button icon={<EnvironmentOutlined />} onClick={() => setLocationUpdateOpen(true)}>
+              库位更新
+            </Button>
+          ) : null}
+          <Button icon={<UnorderedListOutlined />} onClick={() => navigate('/stock-transactions')}>
+            库存流水
+          </Button>
+        </Space>
       </div>
 
       <Space wrap style={{ marginBottom: 8 }} align="center">
@@ -761,6 +771,22 @@ export default function InventoryPage() {
           }}
         />
       </Drawer>
+
+      <LocationUpdateModal
+        open={locationUpdateOpen}
+        onClose={() => setLocationUpdateOpen(false)}
+        onSuccess={() => {
+          loadData({ page });
+          fetchInventoryFilterOptions()
+            .then((data) =>
+              setColumnOptions((prev) => ({
+                ...prev,
+                locations: data.locations || [],
+              }))
+            )
+            .catch(() => {});
+        }}
+      />
     </div>
   );
 }

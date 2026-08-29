@@ -819,9 +819,9 @@ function latestBomId(assemblyId) {
 }
 
 function assertAssemblyReady(assembly, { needPcb = true } = {}) {
-  if (!assembly || assembly.status !== 1) throw new AppError('单板无效或已停用', 400);
+  if (!assembly || assembly.status !== 1) throw new AppError('单板或半成品无效或已停用', 400);
   if ((assembly.kind || PRODUCT_KIND.assembly) === PRODUCT_KIND.project) {
-    throw new AppError(`${assembly.product_name} 是项目，不能当作单板生产`, 400);
+    throw new AppError(`${assembly.product_name} 是项目，不能当作单板或半成品生产`, 400);
   }
   if (needPcb) {
     const pcb = assembly.material_id
@@ -916,6 +916,121 @@ function insertPcbSnapshotLine(db, { workOrderId, assembly, planQty, workOrderIt
     null,
     workOrderItemId || null
   );
+}
+
+/**
+ * 用单板当前最新 active BOM 重建生产单物料快照。
+ * 不改已寄送数量；备料表需另调 syncPrepListFromBom。
+ * 已结单 / 已中止 / 备料已确认寄送 时禁止。
+ */
+export function rebuildBomSnapshotFromLatest(workOrderId) {
+  const current = getOrderRow(workOrderId);
+  if (!current) throw new AppError('生产单不存在', 404);
+  const flow = current.cockpit_status || 'draft';
+  if (flow === 'closed' || flow === 'aborted') {
+    throw new AppError(flow === 'aborted' ? '已中止，不能同步 BOM' : '已结单，不能同步 BOM', 400);
+  }
+
+  const db = getDb();
+  const prep = db
+    .prepare('SELECT id, status FROM work_order_prep_lists WHERE work_order_id = ?')
+    .get(Number(workOrderId));
+  if (prep?.status === 'done') {
+    throw new AppError('已确认寄送，不能整单从最新 BOM 重建。请新开生产单，或仅对未寄物料人工调整。', 400);
+  }
+
+  const items = db
+    .prepare(
+      `SELECT * FROM work_order_items WHERE work_order_id = ? ORDER BY sort_no ASC, id ASC`
+    )
+    .all(Number(workOrderId));
+
+  db.exec('BEGIN');
+  try {
+    if (prep?.id) {
+      const srcTable = db
+        .prepare(
+          `SELECT name FROM sqlite_master WHERE type='table' AND name='work_order_prep_item_sources'`
+        )
+        .get();
+      if (srcTable) {
+        db.prepare(
+          `DELETE FROM work_order_prep_item_sources
+           WHERE prep_item_id IN (SELECT id FROM work_order_prep_items WHERE prep_list_id = ?)`
+        ).run(prep.id);
+      }
+    }
+
+    db.prepare('DELETE FROM work_order_bom_snapshot WHERE work_order_id = ?').run(Number(workOrderId));
+
+    let lineNo = 1;
+    let headerBomId = null;
+
+    if (items.length) {
+      for (const it of items) {
+        const assemblyId = it.assembly_id;
+        if (!assemblyId) continue;
+        const assembly = db.prepare('SELECT * FROM products WHERE id = ?').get(assemblyId);
+        if (!assembly) throw new AppError(`单板不存在：${it.name || assemblyId}`, 400);
+        const bomId = latestBomId(assemblyId);
+        if (!bomId) {
+          throw new AppError(`${assembly.product_name} 没有可用的最新 BOM，请先导入并绑定单板`, 400);
+        }
+        db.prepare(
+          `UPDATE work_order_items SET bom_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+        ).run(bomId, it.id);
+        lineNo = insertSnapshotLines(db, {
+          workOrderId,
+          bomId,
+          planQty: it.plan_qty,
+          assemblyId: assembly.id,
+          workOrderItemId: it.id,
+          lineNoStart: lineNo,
+        });
+        insertPcbSnapshotLine(db, {
+          workOrderId,
+          assembly,
+          planQty: it.plan_qty,
+          workOrderItemId: it.id,
+        });
+        if (!headerBomId) headerBomId = bomId;
+      }
+    } else {
+      const productId = current.product_id;
+      const assembly = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+      assertAssemblyReady(assembly);
+      const bomId = latestBomId(productId);
+      if (!bomId) throw new AppError('没有可用的最新 BOM，请先导入并绑定单板', 400);
+      lineNo = insertSnapshotLines(db, {
+        workOrderId,
+        bomId,
+        planQty: current.plan_qty,
+        assemblyId: assembly.id,
+        workOrderItemId: null,
+        lineNoStart: 1,
+      });
+      insertPcbSnapshotLine(db, {
+        workOrderId,
+        assembly,
+        planQty: current.plan_qty,
+        workOrderItemId: null,
+      });
+      headerBomId = bomId;
+    }
+
+    if (headerBomId) {
+      db.prepare(
+        `UPDATE work_orders SET bom_id = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`
+      ).run(headerBomId, Number(workOrderId));
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return getWorkOrder(workOrderId);
 }
 
 function ensurePcbSnapshotLine(workOrderId) {

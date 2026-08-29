@@ -37,7 +37,8 @@ import {
   optionColumnFilterProps,
 } from '../../components/optionColumnFilter';
 import MaterialArchiveModal from './MaterialArchiveModal';
-import { openCodeExistsModal, openMaterialDuplicateModal } from '../../components/MaterialDuplicateModal';
+import { openCodeExistsModal } from '../../components/MaterialDuplicateModal';
+import { confirmMaterialUniqueness } from '../../components/SimilarMaterialAlert';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -312,10 +313,8 @@ export default function MaterialListPage() {
         });
         const hasHit = (check.duplicates?.length || 0) + (check.similar?.length || 0) > 0;
         if (hasHit) {
-          const choice = await openMaterialDuplicateModal({
-            matchLevel: check.duplicates?.length ? 'strong' : check.matchLevel || 'fuzzy',
-            duplicates: check.duplicates || [],
-            similar: check.similar || [],
+          const choice = await confirmMaterialUniqueness({
+            check,
             input: check.input || inputSnap,
           });
           if (choice.action === 'modify') return;
@@ -352,10 +351,13 @@ export default function MaterialListPage() {
           return;
         }
         if (err.code === 40901 || (err.status === 409 && err.data?.needConfirm)) {
-          const choice = await openMaterialDuplicateModal({
-            matchLevel: err.data?.matchLevel || (err.data?.duplicates?.length ? 'strong' : 'fuzzy'),
-            duplicates: err.data?.duplicates || [],
-            similar: err.data?.similar || [],
+          const choice = await confirmMaterialUniqueness({
+            check: {
+              duplicates: err.data?.duplicates || [],
+              similar: err.data?.similar || [],
+              matchLevel: err.data?.matchLevel,
+              input: err.data?.input || inputSnap,
+            },
             input: err.data?.input || inputSnap,
           });
           if (choice.action === 'modify') return;
@@ -605,7 +607,7 @@ export default function MaterialListPage() {
       </Space>
       <div style={{ marginBottom: 12 }}>
         <Text type="secondary">
-          表头可勾选筛分类 / 型号 / 规格 / 子分类 / 属性。编码续编：电感 PL-X / PL-D，电阻 PR，电容 PC；属性不参与编码。
+          表头可勾选筛分类 / 型号 / 规格 / 子分类 / 属性。编码自动补空号：电感 PL-X / PL-D，电阻 PR，电容 PC；属性不参与编码。
         </Text>
       </div>
 
