@@ -2,6 +2,13 @@
   box-sizing: border-box;
 }
 
+.workspace-tabs { position: sticky; top: 64px; z-index: 90; background: #f5f7fa; min-width: 0; }
+.workspace-tabs .ant-tabs-nav { margin-bottom: 12px; }
+.workspace-tabs .ant-tabs-content-holder { display: none; }
+.workspace-page { position: relative; min-width: 0; }
+.workspace-page[hidden] { display: none !important; }
+.workspace-stock-shortage > td { background: #fff2f0 !important; }
+
 html,
 body,
 #root {

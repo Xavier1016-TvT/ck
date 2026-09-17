@@ -1,3 +1,4 @@
+import looseMaterialsRouter from './looseMaterials.js';
 import { Router } from 'express';
 import healthRouter from './health.js';
 import metaRouter from './meta.js';
@@ -22,6 +23,7 @@ import workbenchRouter from './workbench.js';
 import searchRouter from './search.js';
 
 const router = Router();
+router.use('/loose-materials', looseMaterialsRouter);
 
 router.use('/health', healthRouter);
 router.use('/meta', metaRouter);

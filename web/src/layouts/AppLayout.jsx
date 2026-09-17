@@ -1,3 +1,4 @@
+import Workspace from '../workspace/Workspace';
 import { useState } from 'react';
 import {
   DatabaseOutlined,
@@ -23,7 +24,7 @@ import {
   HourglassOutlined,
 } from '@ant-design/icons';
 import { Button, Layout, Menu, Space, Typography, theme } from 'antd';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { PAGE_HEADER_HEIGHT } from '../constants/layout';
 import GlobalSearch from '../components/GlobalSearch';
@@ -40,6 +41,7 @@ const roleLabel = {
 };
 
 function resolveSelected(pathname) {
+  if (pathname.startsWith('/loose-materials')) return 'loose-materials-menu';
   if (pathname.startsWith('/materials')) return '/materials';
   if (pathname.startsWith('/users')) return '/users';
   if (pathname.startsWith('/products')) return '/products';
@@ -187,6 +189,11 @@ export default function AppLayout() {
       ],
     },
     {
+      key: 'loose-materials-menu',
+      label: '散料',
+      onClick: () => navigate('/loose-materials'),
+    },
+    {
       key: 'stock',
       icon: <AccountBookOutlined />,
       label: '库存业务',
@@ -309,7 +316,7 @@ export default function AppLayout() {
           items={menuItems}
         />
       </Sider>
-      <Layout>
+      <Layout style={{ minWidth: 0 }}>
         <Header
           className="app-page-header"
           style={{
@@ -364,7 +371,7 @@ export default function AppLayout() {
           </Space>
         </Header>
         <Content style={{ margin: 20 }}>
-          <Outlet />
+          <Workspace />
         </Content>
       </Layout>
     </Layout>

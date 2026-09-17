@@ -453,11 +453,9 @@ export default function InboundListPage() {
                 {expanded ? '收起' : '看明细'}
               </Button>
             ) : null}
-            {row.status === 'draft' && canEdit ? (
-              <Button type="link" size="small" onClick={() => navigate(`/inbounds/${row.id}`)}>
-                编辑
-              </Button>
-            ) : null}
+            <Button type="link" size="small" onClick={() => navigate(`/inbounds/${row.id}`)}>
+              {row.status === 'draft' && canEdit ? '编辑' : '详情'}
+            </Button>
             {row.status === 'confirmed' && canEdit ? (
               <>
                 <Button type="link" size="small" onClick={() => openCorrect(row, 'add')}>

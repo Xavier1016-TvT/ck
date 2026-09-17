@@ -1,5 +1,7 @@
 import { Table } from 'antd';
 import { PAGE_HEADER_HEIGHT } from '../constants/layout';
+import { useContext } from 'react';
+import { WorkspacePageContext } from '../workspace/WorkspaceContext';
 
 function hasInnerYScroll(scroll) {
   return Boolean(scroll && typeof scroll === 'object' && scroll.y != null);
@@ -10,13 +12,15 @@ function hasInnerYScroll(scroll) {
  * 弹层 / 展开行等嵌套表传入 sticky={false}；已设 scroll.y 的表保持内部滚动，不再叠一层页面吸顶。
  */
 export default function StickyTable({ sticky, scroll, className, ...rest }) {
+  const inWorkspace = useContext(WorkspacePageContext);
+  const offsetHeader = PAGE_HEADER_HEIGHT + (inWorkspace ? 52 : 0);
   const resolvedSticky = (() => {
     if (sticky === false) return false;
     if (sticky === undefined && hasInnerYScroll(scroll)) return false;
     if (sticky === true || sticky === undefined) {
-      return { offsetHeader: PAGE_HEADER_HEIGHT };
+      return { offsetHeader };
     }
-    return { offsetHeader: PAGE_HEADER_HEIGHT, ...sticky };
+    return { offsetHeader, ...sticky };
   })();
 
   return (

@@ -462,6 +462,41 @@ export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
       .all(Number(id));
     if (!items.length) throw new AppError('明细为空，无法确认', 400);
 
+    // 入库冲减只能扣原入库明细的批次，关联缺失或余额不足时禁止回退 FIFO。
+    if (order.ref_inbound_order_id || order.correction_type === 'cut') {
+      const source = db.prepare('SELECT status FROM inbound_orders WHERE id = ?')
+        .get(order.ref_inbound_order_id);
+      if (order.correction_type !== 'cut' || source?.status !== 'confirmed') {
+        throw new AppError('入库冲减须关联已确认的原入库单', 400);
+      }
+      const required = new Map();
+      for (const it of items) {
+        const batches = db.prepare(`
+          SELECT b.id, b.remaining_qty, b.lot_no
+          FROM inventory_batches b
+          JOIN inbound_items ii ON ii.id = b.inbound_item_id
+          WHERE ii.id = ? AND ii.inbound_order_id = ?
+            AND ii.material_id = ? AND b.material_id = ?
+        `).all(it.ref_inbound_item_id, order.ref_inbound_order_id, it.material_id, it.material_id);
+        if (batches.length !== 1) {
+          throw new AppError('无法唯一确定原入库明细批次，请核对冲减关联；不允许扣减其他批次', 400);
+        }
+        const batch = batches[0];
+        if (it.batch_id && Number(it.batch_id) !== Number(batch.id)) {
+          throw new AppError('冲减指定批次与原入库明细不符，不允许扣减其他批次', 400);
+        }
+        const quantity = (required.get(batch.id) || 0) + Number(it.quantity);
+        if (quantity > Number(batch.remaining_qty)) {
+          throw new AppError(`原入库批次 ${batch.lot_no} 余额不足：剩余 ${batch.remaining_qty}，冲减 ${quantity}；不允许转扣其他批次`, 400);
+        }
+        required.set(batch.id, quantity);
+        it.batch_id = batch.id;
+      }
+      for (const it of items) {
+        db.prepare('UPDATE outbound_items SET batch_id = ? WHERE id = ?').run(it.batch_id, it.id);
+      }
+    }
+
     // 先汇总校验，避免部分成功
     for (const it of items) {
       if (it.batch_id) {

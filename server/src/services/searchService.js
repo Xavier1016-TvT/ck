@@ -1,3 +1,5 @@
+import { summary as looseSummary } from './looseMaterialService.js';
+import { LOCATION_EXPR } from './stockQueryService.js';
 import { getDb } from '../db/index.js';
 import { COCKPIT_STATUS_LABEL, cockpitStatusExpr } from '../constants/production.js';
 import { PRODUCT_KIND_LABEL } from '../constants/products.js';
@@ -78,11 +80,13 @@ function mapMaterial(row) {
     row.spec || null,
     brand,
     pkg,
-    qty != null ? `库存 ${qty}` : null,
+
   ].filter(Boolean);
   return {
     id: row.id,
     materialCode: row.material_code,
+    formalStock: { quantity: qty, unit: row.unit || 'PCS', location: row.location || '' },
+    looseMaterials: looseSummary(row.id),
     title: row.material_code,
     subtitle: sub.join(' · ') || '-',
     href: `/materials?openId=${row.id}`,
@@ -203,7 +207,7 @@ function searchMaterials(db, q) {
   const prefix = likePrefix(q);
   return db
     .prepare(
-      `SELECT m.id, m.material_code, m.material_name, m.spec, m.package, m.manufacturer,
+      `SELECT m.id, m.material_code, m.material_name, m.spec, m.package, m.manufacturer,m.unit, ${LOCATION_EXPR} AS location,
               IFNULL((SELECT i.quantity FROM inventory i WHERE i.material_id = m.id), 0) AS quantity,
               CASE
                 WHEN m.material_code = ? THEN 0

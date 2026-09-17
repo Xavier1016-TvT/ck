@@ -17,7 +17,7 @@ function pushInFilter(where, params, columnSql, values) {
 }
 
 /** 库存行库位：优先在库批次入库备注，其次最近盘点/入库 */
-const LOCATION_EXPR = `COALESCE(
+export const LOCATION_EXPR = `COALESCE(
   (SELECT GROUP_CONCAT(DISTINCT ii.location_remark)
    FROM inventory_batches b
    JOIN inbound_items ii ON ii.id = b.inbound_item_id

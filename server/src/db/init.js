@@ -1,3 +1,4 @@
+import { createLooseMaterialsSchema } from './looseMaterialsSchema.js';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import bcrypt from 'bcryptjs';
@@ -31,7 +32,12 @@ export function seedAdminUser() {
 
 export function bootstrapDatabase() {
   initDatabase();
+  if (config.existingDatabaseOnly) {
+    console.log(`[db] 仅打开现有数据库（不建表、不迁移、不初始化账号）: ${config.dbPath}`);
+    return;
+  }
   migrateSchema();
+  createLooseMaterialsSchema(getDb());
   seedAdminUser();
   console.log(`[db] 数据库就绪: ${config.dbPath}`);
 }

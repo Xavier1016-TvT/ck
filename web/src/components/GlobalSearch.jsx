@@ -49,6 +49,8 @@ function SearchResultItem({ item, onSelect }) {
         <span className="global-search-item-line" style={ELLIPSIS}>
           {line}
         </span>
+        {item.formalStock && <div>正式库存：{item.formalStock.quantity} {item.formalStock.unit} / 库位：{item.formalStock.location || '—'}</div>}
+        {item.looseMaterials && <div>散料：{item.looseMaterials.hasAvailable ? '有 / '+item.looseMaterials.zones.map(z=>z.name).join('、') : '暂无有料登记'}</div>}
       </div>
     </Tooltip>
   );

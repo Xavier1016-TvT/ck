@@ -1,3 +1,4 @@
+import { useDraftGuard } from '../../workspace/WorkspaceContext';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Button,
@@ -52,6 +53,9 @@ export default function PurchaseDetailPage() {
   const [receiptQty, setReceiptQty] = useState({});
   const [itemDraft, setItemDraft] = useState([]);
   const [saving, setSaving] = useState(false);
+  const [draftVersion, setDraftVersion] = useState(0);
+  const markHeaderSaved = useDraftGuard({ form, values: itemDraft, ready: !!po, enabled: canEdit, resetKey: draftVersion });
+  useDraftGuard({ form: receiptForm, values: receiptQty, ready: !!po, enabled: canEdit, resetKey: draftVersion });
 
   async function load() {
     try {
@@ -78,6 +82,7 @@ export default function PurchaseDetailPage() {
         next[it.id] = it.pendingQty > 0 ? it.pendingQty : null;
       });
       setReceiptQty(next);
+      setDraftVersion((v) => v + 1);
     } catch (e) {
       message.error(e.message || '加载失败');
     }
@@ -121,6 +126,7 @@ export default function PurchaseDetailPage() {
         items,
       })
     );
+    markHeaderSaved();
   }
 
   return (
@@ -175,8 +181,7 @@ export default function PurchaseDetailPage() {
           </Text>
         </div>
         {canSaveItems ? (
-          <Form
-            form={form}
+           <Form name={`purchase-${id}`} form={form}
             layout="inline"
             style={{ marginTop: 12 }}
             onFinish={async (values) => {
@@ -398,8 +403,7 @@ export default function PurchaseDetailPage() {
           <Text type="secondary">
             有快递单号就填，没有（闪送等）可以不填。登记后会同步到采购待入库，仓库也可以补填。
           </Text>
-          <Form
-            form={receiptForm}
+           <Form name={`purchase-receipt-${id}`} form={receiptForm}
             layout="inline"
             style={{ margin: '12px 0' }}
             onFinish={async (values) => {

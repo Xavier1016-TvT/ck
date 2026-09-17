@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
+import { useEffect, useRef, useState } from 'react';
 import {
   Button,
+  Alert,
   Form,
   Input,
   InputNumber,
@@ -123,8 +125,49 @@ export default function OutboundEditPage() {
   const [saving, setSaving] = useState(false);
   const [readonly, setReadonly] = useState(false);
   const [orderNo, setOrderNo] = useState('');
+  const [orderTimes, setOrderTimes] = useState(null);
+  const [draftReady, setDraftReady] = useState(false);
+  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: id,
+    values: items.map((row) => [row.materialId, row.quantity, row.brand, row.remark]),
+  });
   const [workOrderLink, setWorkOrderLink] = useState(null);
   const [batchAllocRows, setBatchAllocRows] = useState([]);
+  const active = useWorkspaceActive();
+  const visited = useRef(false);
+  const rowsRef = useRef(items);
+  rowsRef.current = items;
+  const [stockRefreshError, setStockRefreshError] = useState(false);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    if (!visited.current) { visited.current = true; return undefined; }
+    if (readonly) return undefined;
+    let cancelled = false;
+    const ids = [...new Set(rowsRef.current.map((r) => r.materialId).filter(Boolean))];
+    Promise.all(ids.map(async (mid) => {
+      const data = await fetchMaterialBatches(mid);
+      const list = data.list || [];
+      return [mid, { ...batchMetaFromList(list), currentQty: list.reduce((n, b) => n + Number(b.remainingQty || 0), 0) }];
+    })).then((entries) => {
+      if (cancelled) return;
+      const stocks = new Map(entries);
+      setItems((current) => current.map((row) => stocks.has(row.materialId) ? { ...row, ...stocks.get(row.materialId) } : row));
+      setStockRefreshError(false);
+    }).catch(() => { if (!cancelled) setStockRefreshError(true); });
+    return () => { cancelled = true; };
+  }, [active, readonly]);
+
+  function availableForRow(row) {
+    if (row.currentQty == null) return null;
+    if (hasUsefulRemark(row.brand)) {
+      return row.brandOptions?.find((o) => o.value === row.brand)?.remainingQty ?? 0;
+    }
+    return row.remarkOptions?.find((o) => o.value === remarkSelectValue(row.remark))?.remainingQty ?? 0;
+  }
+  function shortageForRow(row) {
+    const available = availableForRow(row);
+    return !readonly && row.materialId && available != null ? Math.max(0, Number(row.quantity || 0) - available) : 0;
+  }
 
   async function loadBatchOptions(materialId) {
     if (!materialId) return { brandOptions: [], remarkOptions: [], currentQty: 0 };
@@ -140,6 +183,7 @@ export default function OutboundEditPage() {
   }
 
   useEffect(() => {
+    setDraftReady(false);
     if (isNew) {
       const materialId = searchParams.get('materialId');
       form.setFieldsValue({ outboundType: 'production' });
@@ -162,6 +206,7 @@ export default function OutboundEditPage() {
       } else {
         setItems([emptyRow(1)]);
       }
+      setDraftReady(true);
       return;
     }
     setLoading(true);
@@ -174,6 +219,7 @@ export default function OutboundEditPage() {
           warehouseRemark: data.warehouseRemark,
         });
         setOrderNo(data.orderNo);
+        setOrderTimes({ createdAt: data.createdAt, confirmedAt: data.confirmedAt });
         setWorkOrderLink(
           data.workOrderId
             ? {
@@ -243,7 +289,7 @@ export default function OutboundEditPage() {
         setBatchAllocRows(flat);
       })
       .catch((err) => message.error(err.message || '加载失败'))
-      .finally(() => setLoading(false));
+      .finally(() => { setLoading(false); setDraftReady(true); });
   }, [id]);
 
   function patchRow(index, patch) {
@@ -318,6 +364,7 @@ export default function OutboundEditPage() {
       } else {
         message.success('已保存草稿');
       }
+      markSaved();
       navigate(`/outbounds/${order.id}`, { replace: true });
       setOrderNo(order.orderNo);
       setReadonly(order.status !== 'draft');
@@ -432,6 +479,12 @@ export default function OutboundEditPage() {
       render: (v) => (v === undefined || v === null ? '-' : <strong>{v}</strong>),
     },
     {
+      title: '库存提示', width: 160,
+      render: (_, row) => shortageForRow(row) > 0
+        ? <Text type="danger" strong>库存不足 · 缺 {shortageForRow(row)}（所选范围）</Text>
+        : null,
+    },
+    {
       title: '备注',
       dataIndex: 'remark',
       width: 320,
@@ -532,7 +585,14 @@ export default function OutboundEditPage() {
         </Space>
       </Space>
 
-      <Form form={form} layout="inline" style={{ marginBottom: 16 }} disabled={readonly || loading}>
+      {!isNew && orderTimes ? (
+        <Space wrap style={{ marginBottom: 16 }}>
+          <Typography.Text type="secondary">创建时间：{orderTimes.createdAt || '-'}</Typography.Text>
+          <Typography.Text type="secondary">确认时间：{orderTimes.confirmedAt || '未确认'}</Typography.Text>
+        </Space>
+      ) : null}
+
+       <Form name={`outbound-${id}`} form={form} layout="inline" style={{ marginBottom: 16 }} disabled={readonly || loading}>
         <Form.Item name="outboundType" label="类型" rules={[{ required: true }]}>
           <Select
             style={{ width: 140 }}
@@ -568,7 +628,9 @@ export default function OutboundEditPage() {
         </Text>
       )}
 
+      {stockRefreshError ? <Alert type="warning" showIcon message="库存参考更新失败，暂保留上次数据；已填写内容未改变。" style={{ marginBottom: 12 }} /> : null}
       <Table
+        rowClassName={(row) => shortageForRow(row) > 0 ? 'workspace-stock-shortage' : ''}
         rowKey="key"
         loading={loading}
         pagination={false}

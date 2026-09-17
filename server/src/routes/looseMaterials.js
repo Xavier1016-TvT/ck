@@ -1,0 +1,17 @@
+import { Router } from 'express';
+import { authenticate, authorize } from '../middleware/auth.js';
+import { ok } from '../utils/response.js';
+import * as service from '../services/looseMaterialService.js';
+const router = Router();
+router.use(authenticate);
+const handle = (fn) => (req,res,next) => { try { return ok(res,fn(req)); } catch(e) { next(e); } };
+const write = authorize('admin','warehouse');
+router.get('/zones',handle(() => service.zones()));
+router.post('/zones',write,handle((r) => service.saveZone(r.body,r.user.id)));
+router.patch('/zones/:id',write,handle((r) => service.saveZone(r.body,r.user.id,r.params.id)));
+router.get('/logs',handle((r) => service.logs(r.query)));
+router.get('/summary/:materialId',handle((r) => service.summary(r.params.materialId)));
+router.get('/',handle((r) => service.list(r.query)));
+router.post('/',write,handle((r) => service.saveRecord(r.body,r.user.id)));
+router.patch('/:id',write,handle((r) => service.saveRecord(r.body,r.user.id,r.params.id)));
+export default router;

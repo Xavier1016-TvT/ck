@@ -1,3 +1,4 @@
+import { summary as looseSummary } from './looseMaterialService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import {
@@ -756,6 +757,7 @@ export function getMaterialById(id) {
   const bomRefs = listMaterialBomRefs(row.id);
   return {
     ...base,
+    looseMaterials: looseSummary(row.id),
     ...stats,
     bomRefs,
     knowledge: mapKnowledge(loadKnowledge(row.id)),
@@ -1017,6 +1019,8 @@ export function deleteMaterial(id) {
   const mid = Number(id);
   const current = db.prepare('SELECT id, material_code FROM materials WHERE id = ?').get(mid);
   if (!current) throw new AppError('物料不存在', 404);
+
+  if (db.prepare('SELECT id FROM loose_material_records WHERE material_id=? LIMIT 1').get(mid)) throw new AppError('物料已有散料登记，不能删除（可改停用）', 400);
 
   const qty = Number(
     db.prepare('SELECT IFNULL(quantity, 0) AS q FROM inventory WHERE material_id = ?').get(mid)

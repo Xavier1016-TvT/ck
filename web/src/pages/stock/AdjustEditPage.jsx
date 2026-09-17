@@ -1,3 +1,4 @@
+import { useDraftGuard } from '../../workspace/WorkspaceContext';
 import { useEffect, useState } from 'react';
 import {
   Button,
@@ -50,10 +51,16 @@ export default function AdjustEditPage() {
   const [saving, setSaving] = useState(false);
   const [readonly, setReadonly] = useState(false);
   const [orderNo, setOrderNo] = useState('');
+  const [draftReady, setDraftReady] = useState(false);
+  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: id,
+    values: items.map((row) => [row.materialId, row.bookQuantity, row.actualQuantity, row.locationRemark, row.remark]),
+  });
 
   useEffect(() => {
+    setDraftReady(false);
     if (isNew) {
       form.setFieldsValue({ adjustType: 'inventory_check' });
+      setDraftReady(true);
       return;
     }
     setLoading(true);
@@ -83,7 +90,7 @@ export default function AdjustEditPage() {
         );
       })
       .catch((err) => message.error(err.message || '加载失败'))
-      .finally(() => setLoading(false));
+      .finally(() => { setLoading(false); setDraftReady(true); });
   }, [id]);
 
   async function handleMaterialChange(index, materialId, material) {
@@ -152,6 +159,7 @@ export default function AdjustEditPage() {
       } else {
         message.success('已保存草稿');
       }
+      markSaved();
       navigate(`/adjusts/${order.id}`, { replace: true });
       setOrderNo(order.orderNo);
       setReadonly(order.status !== 'draft');
@@ -315,7 +323,7 @@ export default function AdjustEditPage() {
         </Space>
       </Space>
 
-      <Form form={form} layout="inline" style={{ marginBottom: 16 }} disabled={readonly || loading}>
+       <Form name={`adjust-${id}`} form={form} layout="inline" style={{ marginBottom: 16 }} disabled={readonly || loading}>
         <Form.Item name="adjustType" label="类型" rules={[{ required: true }]}>
           <Select
             style={{ width: 140 }}

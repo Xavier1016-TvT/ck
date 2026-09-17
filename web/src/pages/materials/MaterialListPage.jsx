@@ -1,3 +1,4 @@
+import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Button,
@@ -116,6 +117,8 @@ export default function MaterialListPage() {
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveId, setArchiveId] = useState(null);
   const [form] = Form.useForm();
+  const workspaceActive = useWorkspaceActive();
+  useDraftGuard({ form, ready: modalOpen, enabled: canEdit, resetKey: modalOpen });
 
   function openArchive(record) {
     setArchiveId(record.id);
@@ -661,7 +664,7 @@ export default function MaterialListPage() {
 
       <Modal
         title="新建物料"
-        open={modalOpen}
+        open={modalOpen && workspaceActive}
         onCancel={() => setModalOpen(false)}
         confirmLoading={submitting}
         destroyOnHidden
@@ -670,7 +673,7 @@ export default function MaterialListPage() {
         okText="建档"
         cancelText="取消"
       >
-        <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
+        <Form name="material-create" form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Text type="secondary" style={{ display: 'block', marginBottom: 12 }}>
             必填：分类、子分类、型号、编码。电感/二极管/MOS/IC 先选包装再生成编码。
             规格和属性选填。建档后打开档案，可补图片、用途等。

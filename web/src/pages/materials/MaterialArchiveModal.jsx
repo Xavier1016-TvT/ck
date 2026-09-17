@@ -1,3 +1,5 @@
+import LooseMaterialSummary from '../../components/LooseMaterialSummary';
+import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
@@ -51,6 +53,8 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   const [saving, setSaving] = useState(false);
   const [pasteHover, setPasteHover] = useState(false);
   const [form] = Form.useForm();
+  const workspaceActive = useWorkspaceActive();
+  const markArchiveSaved = useDraftGuard({ form, ready: open && !!material && !loading, enabled: canEdit, resetKey: materialId });
   const pasteZoneRef = useRef(null);
   const plusZoneRef = useRef(null);
   const uploadingRef = useRef(false);
@@ -146,6 +150,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       });
       setMaterial(withKn || updated);
       materialRef.current = withKn || updated;
+      markArchiveSaved();
       message.success('档案已保存');
       onSaved?.(withKn || updated);
     }
@@ -370,7 +375,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
           '物料档案'
         )
       }
-      open={open}
+      open={open && workspaceActive}
       onCancel={onClose}
       width={960}
       centered
@@ -406,10 +411,11 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
         </Space>
       }
     >
+      <LooseMaterialSummary materialId={materialId} open={open} />
       {loading || !material ? (
         <Text type="secondary">加载中…</Text>
       ) : (
-        <Form form={form} layout="vertical" size="small" disabled={!canEdit}>
+        <Form name="material-archive" form={form} layout="vertical" size="small" disabled={!canEdit}>
           <div
             style={{
               display: 'grid',
@@ -713,7 +719,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
                     size="small"
                     style={{ padding: 0 }}
                     onClick={() => {
-                      onClose?.();
                       navigate(`/boms/${row.bomId}`);
                     }}
                   >

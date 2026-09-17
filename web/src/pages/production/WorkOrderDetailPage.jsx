@@ -1,3 +1,4 @@
+import { useDraftGuard, useUnsavedChanges, useWorkspaceActive } from '../../workspace/WorkspaceContext';
 import { useEffect, useState } from 'react';
 import {
   Button,
@@ -105,6 +106,10 @@ export default function WorkOrderDetailPage() {
   const [progress, setProgress] = useState(null);
   const [assemblies, setAssemblies] = useState([]);
   const returnItemId = Form.useWatch('itemId', shipForm);
+  const workspaceActive = useWorkspaceActive();
+  useUnsavedChanges(canEdit && !!wo && remarkDraft !== (wo.remark || ''));
+  useDraftGuard({ form: itemForm, ready: itemOpen, enabled: canEdit, resetKey: itemOpen });
+  useDraftGuard({ form: shipForm, ready: returnOpen, enabled: canEdit, resetKey: returnOpen });
 
   async function load() {
     try {
@@ -683,7 +688,7 @@ export default function WorkOrderDetailPage() {
 
       <Modal
         title="新增单板"
-        open={itemOpen}
+        open={itemOpen && workspaceActive}
         onCancel={() => setItemOpen(false)}
         onOk={async () => {
           const values = await itemForm.validateFields();
@@ -693,7 +698,7 @@ export default function WorkOrderDetailPage() {
         }}
         destroyOnHidden
       >
-        <Form form={itemForm} layout="vertical">
+         <Form name={`production-item-${id}`} form={itemForm} layout="vertical">
           <Form.Item name="assemblyId" label="单板 / 半成品" rules={[{ required: true, message: '请选择' }]}>
             <Select
               showSearch
@@ -716,7 +721,7 @@ export default function WorkOrderDetailPage() {
 
       <Modal
         title="新增贴回"
-        open={returnOpen}
+        open={returnOpen && workspaceActive}
         onCancel={() => setReturnOpen(false)}
         onOk={async () => {
           const values = await shipForm.validateFields();
@@ -739,7 +744,7 @@ export default function WorkOrderDetailPage() {
         }}
         destroyOnHidden
       >
-        <Form form={shipForm} layout="vertical">
+         <Form name={`production-return-${id}`} form={shipForm} layout="vertical">
           <Form.Item name="shipDate" label="日期" rules={[{ required: true }]}>
             <DatePicker style={{ width: '100%' }} />
           </Form.Item>
