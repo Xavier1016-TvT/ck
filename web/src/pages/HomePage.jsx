@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../workspace/useDataRefresh';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Badge,
@@ -135,6 +136,8 @@ export default function HomePage() {
     },
     [woFilter]
   );
+
+  useDataRefresh(['home'], () => load(), { protectDraft: false });
 
   useEffect(() => {
     load(woFilter);

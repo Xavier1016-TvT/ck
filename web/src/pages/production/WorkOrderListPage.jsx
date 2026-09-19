@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import {
   Button,
   DatePicker,
@@ -47,7 +48,12 @@ export default function WorkOrderListPage() {
   const selectedProduct = products.find((p) => p.id === productId);
   const isProject = selectedProduct?.kind === 'project';
 
+  useDataRefresh(['production'], () => load(), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function load(next = {}) {
+    const sequence = ++loadSequence.current;
     const p = next.page ?? page;
     const ps = next.pageSize ?? pageSize;
     const st = next.status !== undefined ? next.status : status;
@@ -65,14 +71,16 @@ export default function WorkOrderListPage() {
         order: s === 'due_date' ? 'asc' : 'desc',
         smtFactory: factory,
       });
+      if (sequence !== loadSequence.current) return false;
       setList(data.list || []);
       setTotal(data.total || 0);
       setPage(data.page || p);
       setPageSize(data.pageSize || ps);
     } catch (e) {
       message.error(e.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

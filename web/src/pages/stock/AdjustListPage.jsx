@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import {
   Button,
   Input,
@@ -72,13 +73,19 @@ export default function AdjustListPage() {
   const [expandedRowKeys, setExpandedRowKeys] = useState([]);
   const [detailMap, setDetailMap] = useState({});
 
+  useDataRefresh(['adjusts'], () => loadData(), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function loadData(next = {}) {
+    const sequence = ++loadSequence.current;
     const p = next.page ?? page;
     const ps = next.pageSize ?? pageSize;
     const f = next.filters ?? filters;
     setLoading(true);
     try {
       const data = await fetchAdjusts({ page: p, pageSize: ps, q: f.q, status: f.status });
+      if (sequence !== loadSequence.current) return false;
       setList(data.list);
       setTotal(data.total);
       setPage(data.page);
@@ -86,8 +93,9 @@ export default function AdjustListPage() {
       setExpandedRowKeys([]);
     } catch (err) {
       message.error(err.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

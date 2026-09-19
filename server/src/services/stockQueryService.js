@@ -173,7 +173,7 @@ export function listInventory(query = {}) {
 
   const rows = db
     .prepare(
-      `SELECT m.id AS material_id, m.material_code, m.material_name, m.spec, m.package,
+      `SELECT m.id AS material_id, m.material_code, m.material_name, m.spec, m.package, m.manufacturer,
               m.category, m.subcategory, m.func_type, m.unit, m.min_stock,
               i.quantity AS quantity, i.updated_at AS stock_updated_at,
               IFNULL((
@@ -200,6 +200,7 @@ export function listInventory(query = {}) {
       materialCode: r.material_code,
       materialName: r.material_name,
       spec: r.spec,
+      brand: r.manufacturer || null,
       package: r.package,
       category: r.category,
       categoryLabel: getCategoryLabel(r.category),

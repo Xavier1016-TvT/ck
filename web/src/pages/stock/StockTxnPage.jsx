@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import { Button, DatePicker, Input, Select, Space, Tag, Typography, message } from 'antd';
 import Table from '../../components/StickyTable';
 import { SearchOutlined } from '@ant-design/icons';
@@ -29,7 +30,12 @@ export default function StockTxnPage() {
     range: null,
   });
 
+  useDataRefresh(['stock-transactions'], () => loadData(), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function loadData(next = {}) {
+    const sequence = ++loadSequence.current;
     const p = next.page ?? page;
     const ps = next.pageSize ?? pageSize;
     const f = next.filters ?? filters;
@@ -44,14 +50,16 @@ export default function StockTxnPage() {
         dateFrom: f.range?.[0] ? f.range[0].format('YYYY-MM-DD') : undefined,
         dateTo: f.range?.[1] ? f.range[1].format('YYYY-MM-DD') : undefined,
       });
+      if (sequence !== loadSequence.current) return false;
       setList(data.list);
       setTotal(data.total);
       setPage(data.page);
       setPageSize(data.pageSize);
     } catch (err) {
       message.error(err.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

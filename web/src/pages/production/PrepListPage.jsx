@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -161,6 +162,20 @@ export default function PrepListPage() {
     );
     setBatchMap(Object.fromEntries(entries));
   }
+
+  useDataRefresh(['production', 'inventory', 'purchases'], async (canApply) => {
+    try {
+      // A refresh is read-only: never use load()'s generate-on-missing fallback here.
+      const fresh = await fetchPrepList(id);
+      if (!canApply()) return false;
+      setData(fresh);
+      setLines(fresh.items || []);
+      await loadBatches(fresh.items || []);
+    } catch (error) {
+      message.error(error.message || '刷新备料数据失败');
+      return false;
+    }
+  }, { enabled: !!data && !dirty && !saving && !sendOpen && !lockOpen && !buyOpen });
 
   async function load() {
     try {

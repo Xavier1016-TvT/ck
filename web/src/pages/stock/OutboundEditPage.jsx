@@ -1,4 +1,5 @@
-import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useDraftGuard } from '../../workspace/WorkspaceContext';
 import { useEffect, useRef, useState } from 'react';
 import {
   Button,
@@ -127,35 +128,33 @@ export default function OutboundEditPage() {
   const [orderNo, setOrderNo] = useState('');
   const [orderTimes, setOrderTimes] = useState(null);
   const [draftReady, setDraftReady] = useState(false);
-  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: id,
+  const [dataRevision, setDataRevision] = useState(0);
+  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: `${id}:${dataRevision}`,
     values: items.map((row) => [row.materialId, row.quantity, row.brand, row.remark]),
   });
   const [workOrderLink, setWorkOrderLink] = useState(null);
   const [batchAllocRows, setBatchAllocRows] = useState([]);
-  const active = useWorkspaceActive();
-  const visited = useRef(false);
   const rowsRef = useRef(items);
   rowsRef.current = items;
   const [stockRefreshError, setStockRefreshError] = useState(false);
 
-  useEffect(() => {
-    if (!active) return undefined;
-    if (!visited.current) { visited.current = true; return undefined; }
-    if (readonly) return undefined;
-    let cancelled = false;
-    const ids = [...new Set(rowsRef.current.map((r) => r.materialId).filter(Boolean))];
-    Promise.all(ids.map(async (mid) => {
-      const data = await fetchMaterialBatches(mid);
-      const list = data.list || [];
-      return [mid, { ...batchMetaFromList(list), currentQty: list.reduce((n, b) => n + Number(b.remainingQty || 0), 0) }];
-    })).then((entries) => {
-      if (cancelled) return;
+  useDataRefresh(['inventory'], async (canApply) => {
+    const ids = [...new Set(rowsRef.current.map((row) => row.materialId).filter(Boolean))];
+    try {
+      const entries = await Promise.all(ids.map(async (mid) => {
+        const data = await fetchMaterialBatches(mid);
+        const list = data.list || [];
+        return [mid, { ...batchMetaFromList(list), currentQty: list.reduce((n, batch) => n + Number(batch.remainingQty || 0), 0) }];
+      }));
+      if (!canApply()) return false;
       const stocks = new Map(entries);
       setItems((current) => current.map((row) => stocks.has(row.materialId) ? { ...row, ...stocks.get(row.materialId) } : row));
       setStockRefreshError(false);
-    }).catch(() => { if (!cancelled) setStockRefreshError(true); });
-    return () => { cancelled = true; };
-  }, [active, readonly]);
+    } catch {
+      setStockRefreshError(true);
+      return false;
+    }
+  }, { enabled: draftReady && !readonly && !saving, protectDraft: false });
 
   function availableForRow(row) {
     if (row.currentQty == null) return null;
@@ -209,27 +208,14 @@ export default function OutboundEditPage() {
       setDraftReady(true);
       return;
     }
-    setLoading(true);
-    fetchOutbound(id)
+    loadOrder();
+  }, [id]);
+  useDataRefresh([`outbounds:${id}`], (canApply) => loadOrder(canApply, true), { enabled: !isNew && draftReady && !saving });
+
+  function loadOrder(canApply = () => true, background = false) {
+    if (!background) setLoading(true);
+    return fetchOutbound(id)
       .then(async (data) => {
-        form.setFieldsValue({
-          outboundType: data.outboundType,
-          department: data.department,
-          expressNo: data.expressNo,
-          warehouseRemark: data.warehouseRemark,
-        });
-        setOrderNo(data.orderNo);
-        setOrderTimes({ createdAt: data.createdAt, confirmedAt: data.confirmedAt });
-        setWorkOrderLink(
-          data.workOrderId
-            ? {
-                id: data.workOrderId,
-                orderNo: data.workOrderNo,
-                kindLabel: data.woIssueKindLabel,
-              }
-            : null
-        );
-        setReadonly(data.status !== 'draft' || !canEdit);
         const mapped = await Promise.all(
           (data.items || []).map(async (it, idx) => {
             let brandOptions = [];
@@ -269,6 +255,25 @@ export default function OutboundEditPage() {
             };
           })
         );
+        if (!canApply()) return false;
+        form.setFieldsValue({
+          outboundType: data.outboundType,
+          department: data.department,
+          expressNo: data.expressNo,
+          warehouseRemark: data.warehouseRemark,
+        });
+        setOrderNo(data.orderNo);
+        setOrderTimes({ createdAt: data.createdAt, confirmedAt: data.confirmedAt });
+        setWorkOrderLink(
+          data.workOrderId
+            ? {
+                id: data.workOrderId,
+                orderNo: data.workOrderNo,
+                kindLabel: data.woIssueKindLabel,
+              }
+            : null
+        );
+        setReadonly(data.status !== 'draft' || !canEdit);
         setItems(mapped);
         const flat = [];
         (data.items || []).forEach((it) => {
@@ -287,10 +292,12 @@ export default function OutboundEditPage() {
           });
         });
         setBatchAllocRows(flat);
+        setDataRevision((value) => value + 1);
       })
-      .catch((err) => message.error(err.message || '加载失败'))
-      .finally(() => { setLoading(false); setDraftReady(true); });
-  }, [id]);
+      .catch((err) => { message.error(err.message || '加载失败'); return false; })
+      .finally(() => { if (!background) { setLoading(false); setDraftReady(true); } });
+  }
+
 
   function patchRow(index, patch) {
     setItems((prev) => {

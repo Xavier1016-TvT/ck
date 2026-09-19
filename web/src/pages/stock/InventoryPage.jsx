@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import {
   Button,
   Drawer,
@@ -118,7 +119,26 @@ export default function InventoryPage() {
       .catch(() => {});
   }, []);
 
+  useDataRefresh(['inventory'], async () => {
+    if (await loadData() === false) return false;
+    const options = await fetchInventoryFilterOptions();
+    setColumnOptions(options);
+  }, { protectDraft: false });
+  useDataRefresh(['inventory'], async (canApply) => {
+    const fresh = await fetchMaterialBatches(batchDrawer.material.materialId, { includeClosed: batchDrawer.includeClosed ? '1' : undefined });
+    if (!canApply()) return false;
+    setBatchDrawer((current) => ({ ...current, list: fresh.list || [] }));
+  }, { enabled: batchDrawer.open && !!batchDrawer.material, protectDraft: false, scope: `${batchDrawer.material?.materialId}:${batchDrawer.includeClosed}` });
+  useDataRefresh(['stock-transactions'], async (canApply) => {
+    const fresh = await fetchStockTransactions({ materialId: txnDrawer.material.materialId, page: txnDrawer.page, pageSize: txnDrawer.pageSize });
+    if (!canApply()) return false;
+    setTxnDrawer((current) => ({ ...current, list: fresh.list || [], total: fresh.total || 0 }));
+  }, { enabled: txnDrawer.open && !!txnDrawer.material, protectDraft: false, scope: `${txnDrawer.material?.materialId}:${txnDrawer.page}:${txnDrawer.pageSize}` });
+
+  const loadSequence = useRef(0);
+
   async function loadData(next = {}) {
+    const sequence = ++loadSequence.current;
     const p = next.page ?? page;
     const ps = next.pageSize ?? pageSize;
     const f = next.filters ?? filters;
@@ -134,14 +154,16 @@ export default function InventoryPage() {
         location: f.location,
         subcategory: f.subcategory,
       });
+      if (sequence !== loadSequence.current) return false;
       setList(data.list);
       setTotal(data.total);
       setPage(data.page);
       setPageSize(data.pageSize);
     } catch (err) {
       message.error(err.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 
@@ -284,6 +306,23 @@ export default function InventoryPage() {
       ellipsis: true,
       ...optionColumnFilterProps({ options: columnOptions.specs }),
       filteredValue: filters.spec || null,
+      render: (value, row) => {
+        const attributes = [...new Set(String(row.brand || '').split(/[,，、;；\r\n]+/).map((v) => v.trim()).filter(Boolean))];
+        if (!attributes.length) return value;
+        return (
+          <div style={{ width: '100%', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+            <span>{value}</span>
+            {attributes.map((attribute) => (
+              <Tag key={attribute} title={attribute} style={{
+                marginInlineStart: 4, marginInlineEnd: 0, maxWidth: 'calc(100% - 4px)',
+                boxSizing: 'border-box', overflow: 'hidden', textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap', verticalAlign: 'middle', fontSize: 11,
+                lineHeight: '16px', paddingInline: 4, fontWeight: 400,
+              }}>{attribute}</Tag>
+            ))}
+          </div>
+        );
+      },
     },
     {
       title: '规格封装',

@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../workspace/useDataRefresh';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Empty, Input, Spin, Tooltip, Typography } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
@@ -93,6 +94,8 @@ export default function GlobalSearch() {
       setLoading(false);
     }
   }, []);
+
+  useDataRefresh(['search', 'production', 'purchases'], () => runSearch(q), { enabled: open && hasQuery, protectDraft: false, scope: q });
 
   useEffect(() => {
     if (!hasQuery) {

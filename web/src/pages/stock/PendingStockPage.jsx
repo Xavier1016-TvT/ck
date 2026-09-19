@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import { Button, Card, Input, InputNumber, Space, Tag, Typography, message } from 'antd';
 import Table from '../../components/StickyTable';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
@@ -52,17 +53,25 @@ export default function PendingStockPage() {
   const [drafts, setDrafts] = useState({});
   const [noteDrafts, setNoteDrafts] = useState({});
 
-  async function load() {
+  useDataRefresh(['pending-stock'], (canApply) => load(canApply), { enabled: checkingId == null });
+
+  const loadSequence = useRef(0);
+
+  async function load(canApply = () => true) {
+    const sequence = ++loadSequence.current;
     if (!type) return;
     setLoading(true);
     try {
       const data = await fetchPendingStock({ q, type });
+      if (!canApply()) return false;
+      if (sequence !== loadSequence.current) return false;
       setList(data.list || []);
       setCount(type === 'purchase' ? data.purchaseCount || 0 : data.productionCount || 0);
     } catch (e) {
       message.error(e.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

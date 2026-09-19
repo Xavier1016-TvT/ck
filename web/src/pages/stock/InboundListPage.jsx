@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import {
   Button,
   Form,
@@ -100,6 +101,12 @@ function CorrectionTraceContent({ orderId }) {
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState([]);
 
+  useDataRefresh(['inbounds'], async (canApply) => {
+    const fresh = await fetchInbound(orderId);
+    if (!canApply()) return false;
+    setRows(fresh.corrections || []);
+  }, { protectDraft: false });
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -172,22 +179,40 @@ export default function InboundListPage() {
   const [correctOrder, setCorrectOrder] = useState(null);
   const [correctForm] = Form.useForm();
 
+  useDataRefresh(['inbounds'], () => loadData({ refresh: true }), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function loadData(next = {}) {
+    const sequence = ++loadSequence.current;
     const p = next.page ?? page;
     const ps = next.pageSize ?? pageSize;
     const f = next.filters ?? filters;
     setLoading(true);
     try {
       const data = await fetchInbounds({ page: p, pageSize: ps, q: f.q, status: f.status });
+      if (sequence !== loadSequence.current) return false;
       setList(data.list);
       setTotal(data.total);
       setPage(data.page);
       setPageSize(data.pageSize);
-      setExpandedRowKeys([]);
+      if (next.refresh) {
+        // Preserve open rows but discard their old response cache.
+        const entries = await Promise.all(expandedRowKeys.map(async (key) => {
+          const detail = await fetchInbound(key);
+          return [key, { loading: false, loaded: true, items: detail.items || [] }];
+        }));
+        if (sequence !== loadSequence.current) return false;
+        setDetailMap(Object.fromEntries(entries));
+      } else {
+        setExpandedRowKeys([]);
+        setDetailMap({});
+      }
     } catch (err) {
       message.error(err.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

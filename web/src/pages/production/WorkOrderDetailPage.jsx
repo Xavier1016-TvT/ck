@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard, useUnsavedChanges, useWorkspaceActive } from '../../workspace/WorkspaceContext';
 import { useEffect, useState } from 'react';
 import {
@@ -111,17 +112,21 @@ export default function WorkOrderDetailPage() {
   useDraftGuard({ form: itemForm, ready: itemOpen, enabled: canEdit, resetKey: itemOpen });
   useDraftGuard({ form: shipForm, ready: returnOpen, enabled: canEdit, resetKey: returnOpen });
 
-  async function load() {
+  useDataRefresh(['production'], (canApply) => load(canApply), { enabled: !!wo && !itemOpen && !returnOpen });
+
+  async function load(canApply = () => true) {
     try {
       const [data, prog] = await Promise.all([
         fetchWorkOrder(id),
         fetchPurchaseProgress(id).catch(() => null),
       ]);
+      if (!canApply()) return false;
       setWo(data);
       setRemarkDraft(data.remark || '');
       setProgress(prog);
     } catch (e) {
       message.error(e.message || '加载失败');
+      return false;
     }
   }
 

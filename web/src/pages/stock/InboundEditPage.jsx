@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard } from '../../workspace/WorkspaceContext';
 import { useEffect, useState } from 'react';
 import {
@@ -57,7 +58,8 @@ export default function InboundEditPage() {
   const [orderNo, setOrderNo] = useState('');
   const [orderTimes, setOrderTimes] = useState(null);
   const [draftReady, setDraftReady] = useState(false);
-  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: id,
+  const [dataRevision, setDataRevision] = useState(0);
+  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: `${id}:${dataRevision}`,
     values: items.map((row) => [row.materialId, row.quantity, row.supplierName, row.brand, row.expressNo, row.locationRemark, row.remark]),
   });
 
@@ -75,9 +77,15 @@ export default function InboundEditPage() {
       setDraftReady(true);
       return;
     }
-    setLoading(true);
-    fetchInbound(id)
+    loadOrder();
+  }, [id]);
+  useDataRefresh([`inbounds:${id}`], (canApply) => loadOrder(canApply, true), { enabled: !isNew && draftReady && !saving });
+
+  function loadOrder(canApply = () => true, background = false) {
+    if (!background) setLoading(true);
+    return fetchInbound(id)
       .then((data) => {
+        if (!canApply()) return false;
         form.setFieldsValue({
           inboundType: data.inboundType,
           warehouseRemark: data.warehouseRemark,
@@ -100,10 +108,12 @@ export default function InboundEditPage() {
             remark: it.remark || '',
           }))
         );
+        setDataRevision((value) => value + 1);
       })
-      .catch((err) => message.error(err.message || '加载失败'))
-      .finally(() => { setLoading(false); setDraftReady(true); });
-  }, [id]);
+      .catch((err) => { message.error(err.message || '加载失败'); return false; })
+      .finally(() => { if (!background) { setLoading(false); setDraftReady(true); } });
+  }
+
 
   function addRow() {
     setItems((prev) => [...prev, emptyRow()]);

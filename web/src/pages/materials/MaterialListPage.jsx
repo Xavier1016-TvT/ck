@@ -1,5 +1,6 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
-import { useEffect, useMemo, useState } from 'react';
+import { useRef, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Form,
@@ -190,7 +191,12 @@ export default function MaterialListPage() {
     }
   }
 
+  useDataRefresh(['materials'], () => loadData(), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function loadData(next = {}) {
+    const sequence = ++loadSequence.current;
     const p = next.page ?? page;
     const ps = next.pageSize ?? pageSize;
     const f = next.filters ?? filters;
@@ -208,6 +214,7 @@ export default function MaterialListPage() {
         brand: f.brand,
         sort: s,
       });
+      if (sequence !== loadSequence.current) return false;
       setList(data.list);
       setTotal(data.total);
       setPage(data.page);
@@ -215,8 +222,9 @@ export default function MaterialListPage() {
       if (data.sort) setSort(data.sort);
     } catch (err) {
       message.error(err.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

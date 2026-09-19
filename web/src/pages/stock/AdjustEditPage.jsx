@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard } from '../../workspace/WorkspaceContext';
 import { useEffect, useState } from 'react';
 import {
@@ -52,7 +53,8 @@ export default function AdjustEditPage() {
   const [readonly, setReadonly] = useState(false);
   const [orderNo, setOrderNo] = useState('');
   const [draftReady, setDraftReady] = useState(false);
-  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: id,
+  const [dataRevision, setDataRevision] = useState(0);
+  const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: `${id}:${dataRevision}`,
     values: items.map((row) => [row.materialId, row.bookQuantity, row.actualQuantity, row.locationRemark, row.remark]),
   });
 
@@ -63,9 +65,15 @@ export default function AdjustEditPage() {
       setDraftReady(true);
       return;
     }
-    setLoading(true);
-    fetchAdjust(id)
+    loadOrder();
+  }, [id]);
+  useDataRefresh([`adjusts:${id}`], (canApply) => loadOrder(canApply, true), { enabled: !isNew && draftReady && !saving });
+
+  function loadOrder(canApply = () => true, background = false) {
+    if (!background) setLoading(true);
+    return fetchAdjust(id)
       .then((data) => {
+        if (!canApply()) return false;
         form.setFieldsValue({
           adjustType: data.adjustType,
           reason: data.reason,
@@ -88,10 +96,12 @@ export default function AdjustEditPage() {
             remark: it.remark || '',
           }))
         );
+        setDataRevision((value) => value + 1);
       })
-      .catch((err) => message.error(err.message || '加载失败'))
-      .finally(() => { setLoading(false); setDraftReady(true); });
-  }, [id]);
+      .catch((err) => { message.error(err.message || '加载失败'); return false; })
+      .finally(() => { if (!background) { setLoading(false); setDraftReady(true); } });
+  }
+
 
   async function handleMaterialChange(index, materialId, material) {
     let book = 0;

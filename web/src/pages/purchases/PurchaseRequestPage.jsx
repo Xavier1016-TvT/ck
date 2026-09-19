@@ -1,3 +1,5 @@
+import { useUnsavedChanges } from '../../workspace/WorkspaceContext';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useEffect, useState } from 'react';
 import {
   Button,
@@ -151,7 +153,14 @@ export default function PurchaseRequestPage() {
   const [factoryName, setFactoryName] = useState('');
   const [saving, setSaving] = useState(false);
 
-  async function load() {
+  const [draftBaseline, setDraftBaseline] = useState(null);
+  const snapshot = (rows = items, destination = shipDest, factory = factoryName) => JSON.stringify({
+    rows, supplierId, supplierName, orderDate, expectDate, headerRemark, destination, factory,
+  });
+  useUnsavedChanges(canEdit && !!req && draftBaseline !== null && draftBaseline !== snapshot());
+  useDataRefresh(['purchases'], (canApply) => load(canApply), { enabled: !!req && !saving });
+
+  async function load(canApply = () => true) {
     setLoading(true);
     try {
       const [detail, poList, supplierList] = await Promise.all([
@@ -159,14 +168,17 @@ export default function PurchaseRequestPage() {
         fetchPurchases({ requestId: id, page: 1, pageSize: 100 }).catch(() => ({ list: [] })),
         fetchSuppliers({ activeOnly: 1 }).catch(() => ({ list: [] })),
       ]);
+      if (!canApply()) return false;
       setReq(detail);
       setOrders(poList.list || []);
       setItems(toDraftItems(detail.items || []));
       setSuppliers(supplierList.list || []);
       setShipDest('warehouse');
       setFactoryName(detail.smtFactory || '');
+      setDraftBaseline(snapshot(toDraftItems(detail.items || []), 'warehouse', detail.smtFactory || ''));
     } catch (e) {
       message.error(e.message || '加载采购需求失败');
+      return false;
     } finally {
       setLoading(false);
     }

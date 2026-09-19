@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import LooseMaterialSummary from '../../components/LooseMaterialSummary';
 import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -73,6 +74,13 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
     const cat = categories.find((c) => c.code === watchCategory);
     return (cat?.children || []).map((name) => ({ value: name, label: name }));
   }, [categories, watchCategory]);
+
+  useDataRefresh(['inventory'], async (canApply) => {
+    const fresh = await fetchMaterial(materialId);
+    if (!canApply()) return false;
+    setMaterial((current) => current ? { ...current, quantity: fresh.quantity } : current);
+    if (materialRef.current) materialRef.current = { ...materialRef.current, quantity: fresh.quantity };
+  }, { enabled: open && !!material && !saving, protectDraft: false });
 
   async function load() {
     if (!materialId) return;

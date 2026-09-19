@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard } from '../../workspace/WorkspaceContext';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -57,9 +58,12 @@ export default function PurchaseDetailPage() {
   const markHeaderSaved = useDraftGuard({ form, values: itemDraft, ready: !!po, enabled: canEdit, resetKey: draftVersion });
   useDraftGuard({ form: receiptForm, values: receiptQty, ready: !!po, enabled: canEdit, resetKey: draftVersion });
 
-  async function load() {
+  useDataRefresh(['purchases'], (canApply) => load(canApply), { enabled: !!po && !saving });
+
+  async function load(canApply = () => true) {
     try {
       const data = await fetchPurchase(id);
+      if (!canApply()) return false;
       setPo(data);
       form.setFieldsValue({
         supplierName: data.supplierName,
@@ -85,6 +89,7 @@ export default function PurchaseDetailPage() {
       setDraftVersion((v) => v + 1);
     } catch (e) {
       message.error(e.message || '加载失败');
+      return false;
     }
   }
 

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import {
   Button,
   Card,
@@ -13,6 +14,7 @@ import { SwapOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import MaterialSelect from '../../components/MaterialSelect';
 import { convertMaterial, fetchInventory } from '../../api/stock';
+import { fetchMaterial } from '../../api/materials';
 import { useAuth } from '../../auth/AuthContext';
 
 const { Title, Paragraph, Text } = Typography;
@@ -26,6 +28,13 @@ export default function MaterialConvertPage() {
   const [fromQty, setFromQty] = useState(null);
   const [fromLabel, setFromLabel] = useState('');
   const [toLabel, setToLabel] = useState('');
+  const fromMaterialId = Form.useWatch('fromMaterialId', form);
+  useDataRefresh(['inventory'], async (canApply) => {
+    const material = await fetchMaterial(fromMaterialId);
+    if (!canApply()) return false;
+    // Update the reference balance only; retain the user's conversion quantity.
+    setFromQty(Number(material.quantity) || 0);
+  }, { enabled: !!fromMaterialId && !submitting, protectDraft: false, scope: fromMaterialId });
 
   async function loadFromQty(materialId, material) {
     setFromLabel(material ? `${material.materialCode} | ${material.materialName}` : '');

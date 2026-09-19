@@ -1,3 +1,5 @@
+import { invalidateData, mutationTopics } from '../workspace/dataInvalidation';
+
 const TOKEN_KEY = 'smt_inventory_token';
 
 export function getToken() {
@@ -59,5 +61,10 @@ export async function request(path, options = {}) {
     throw err;
   }
 
+  if (res.ok) {
+    let payload = {};
+    try { payload = typeof options.body === 'string' ? JSON.parse(options.body) : {}; } catch { /* non-JSON upload */ }
+    invalidateData(mutationTopics(path, options.method, body.data, payload));
+  }
   return body.data;
 }

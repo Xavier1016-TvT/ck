@@ -1,3 +1,4 @@
+import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useEffect, useMemo, useState } from 'react';
 import { Button, DatePicker, InputNumber, Space, Typography, message } from 'antd';
 import dayjs from 'dayjs';
@@ -22,7 +23,9 @@ export default function BatchReturnPage() {
   const [qtyMap, setQtyMap] = useState({});
   const [shipDate, setShipDate] = useState(() => dayjs());
 
-  async function load() {
+  useDataRefresh(['production'], (canApply) => load(canApply), { enabled: !saving && !Object.values(qtyMap).some((qty) => Number(qty) > 0) });
+
+  async function load(canApply = () => true) {
     setLoading(true);
     try {
       const data = await fetchWorkOrders({
@@ -34,6 +37,7 @@ export default function BatchReturnPage() {
         sort: 'due_date',
         order: 'asc',
       });
+      if (!canApply()) return false;
       setList(data.list || []);
     } catch (e) {
       message.error(e.message || '加载失败');

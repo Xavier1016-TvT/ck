@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import {
   Button,
   Card,
@@ -73,20 +74,27 @@ export default function PurchaseListPage() {
   const [suppliers, setSuppliers] = useState([]);
   const [saving, setSaving] = useState(false);
 
+  useDataRefresh(['purchases'], () => load(), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function load() {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
       const [data, reqs] = await Promise.all([
         fetchPurchases({ page, pageSize, q, status }),
         fetchPurchaseRequests({ status: 'open', page: 1, pageSize: 50 }).catch(() => ({ list: [] })),
       ]);
+      if (sequence !== loadSequence.current) return false;
       setList(data.list || []);
       setTotal(data.total || 0);
       setRequests(reqs.list || []);
     } catch (e) {
       message.error(e.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import { Button, Input, Select, Space, Tag, Typography, message } from 'antd';
 import Table from '../../components/StickyTable';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
@@ -23,16 +24,23 @@ export default function KitListPage() {
   const [status, setStatus] = useState();
   const [q, setQ] = useState('');
 
+  useDataRefresh(['kits'], () => load(), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function load() {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
       const data = await fetchPrepLists({ page, pageSize, status, q });
+      if (sequence !== loadSequence.current) return false;
       setList(data.list || []);
       setTotal(data.total || 0);
     } catch (e) {
       message.error(e.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 

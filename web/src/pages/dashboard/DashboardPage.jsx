@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDataRefresh } from '../../workspace/useDataRefresh';
+import { useRef, useEffect, useState } from 'react';
 import {
   Button,
   Card,
@@ -75,7 +76,12 @@ export default function DashboardPage() {
   const [inProduction, setInProduction] = useState([]);
   const [dueAlerts, setDueAlerts] = useState([]);
 
+  useDataRefresh(['dashboard'], () => load(), { protectDraft: false });
+
+  const loadSequence = useRef(0);
+
   async function load(next = {}) {
+    const sequence = ++loadSequence.current;
     const p = next.page ?? page;
     const ps = next.pageSize ?? pageSize;
     const st = next.status !== undefined ? next.status : status;
@@ -95,6 +101,7 @@ export default function DashboardPage() {
         }),
         fetchWorkOrderStats(),
       ]);
+      if (sequence !== loadSequence.current) return false;
       setList(data.list || []);
       setTotal(data.total || 0);
       setPage(data.page || p);
@@ -106,8 +113,9 @@ export default function DashboardPage() {
       setDueAlerts(stats.dueAlerts || []);
     } catch (e) {
       message.error(e.message || '加载失败');
+      return false;
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }
 
