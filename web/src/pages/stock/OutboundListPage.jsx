@@ -422,17 +422,14 @@ export default function OutboundListPage() {
       render: (v) => v || '-',
     },
     {
-      title: '生产单',
-      dataIndex: 'workOrderNo',
+      title: '订单名称',
+      dataIndex: 'orderName',
       width: 140,
-      render: (v, row) =>
-        v ? (
-          <Button type="link" size="small" style={{ padding: 0 }} onClick={() => navigate(`/production/${row.workOrderId}`)}>
-            {v}
-          </Button>
-        ) : (
-          '-'
-        ),
+      ellipsis: true,
+      render: (name) => {
+        if (!name?.trim()) return '—';
+        return <span title={name} style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', maxWidth: '100%' }}>{name}</span>;
+      },
     },
     {
       title: '备料/补料',

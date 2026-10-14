@@ -1,6 +1,8 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
+import { hasOutboundOrderName } from '../db/outboundOrderName.js';
+import { normalizeSelection, readSelection, saveSelection, selectOutboundBatches } from './outboundSelection.js';
 import { applyOutbound, getInventoryQty, listAllocsByOutboundItemIds, listBatchesByMaterial } from './inventoryService.js';
 import {
   loadCorrectionsForOutbound,
@@ -9,6 +11,15 @@ import {
 } from './correctionRef.js';
 
 const TYPE_LABEL = { production: '生产领料', scrap: '报废', other: '其他出' };
+function saveOrderName(db, id, body) {
+  if (body.orderName === undefined) return;
+  const value = String(body.orderName ?? '').trim() || null;
+  if (!hasOutboundOrderName(db)) {
+    if (value) throw new AppError('订单名称字段尚未升级，请先执行 migrate-outbound-order-name.mjs', 400);
+    return;
+  }
+  db.prepare('UPDATE outbound_orders SET order_name=? WHERE id=?').run(value, id);
+}
 export const WO_ISSUE_KIND_LABEL = { first_kit: '首次备料', replenish: '补料' };
 
 function runTx(db, inTransaction, fn) {
@@ -84,6 +95,7 @@ function mapOrder(row, items = [], allocsByItemId = {}, extras = {}) {
     department: row.department,
     expressNo: row.express_no,
     warehouseRemark: row.warehouse_remark,
+    orderName: row.order_name ?? null,
     refInboundOrderId: row.ref_inbound_order_id ?? null,
     refInboundOrderNo: row.ref_inbound_order_no ?? null,
     refOutboundOrderId: row.ref_outbound_order_id ?? null,
@@ -121,6 +133,7 @@ function mapOrder(row, items = [], allocsByItemId = {}, extras = {}) {
       remark: it.remark,
       currentQty: it.current_qty,
       batchAllocs: allocsByItemId[it.id] || [],
+      ...readSelection(getDb(), it),
     })),
   };
 }
@@ -157,7 +170,7 @@ function loadItems(orderId) {
     .all(Number(orderId));
 }
 
-function validateItems(items) {
+function validateItems(items, preserveBatch = false) {
   if (!Array.isArray(items) || items.length === 0) {
     throw new AppError('请至少添加一条明细', 400);
   }
@@ -173,7 +186,8 @@ function validateItems(items) {
     if (!mat || mat.status !== 1) throw new AppError(`第 ${idx + 1} 行物料无效或已停用`, 400);
 
     let batchId = null;
-    if (it.batchId !== undefined && it.batchId !== null && it.batchId !== '') {
+    const selection = normalizeSelection(it);
+    if ((preserveBatch || selection.selectionMode === 'restricted') && it.batchId !== undefined && it.batchId !== null && it.batchId !== '') {
       batchId = Number(it.batchId);
       if (!batchId) throw new AppError(`第 ${idx + 1} 行批次无效`, 400);
       const batch = db
@@ -186,6 +200,7 @@ function validateItems(items) {
     }
 
     return {
+      ...selection,
       materialId,
       quantity,
       batchId,
@@ -249,6 +264,7 @@ export function listOutbounds(query = {}) {
       `SELECT o.id AS order_id, o.order_no, o.status, o.outbound_type, o.department, o.express_no, o.created_at,
               o.ref_inbound_order_id, o.ref_outbound_order_id, o.correction_type,
               o.work_order_id, o.wo_issue_kind, wo.order_no AS work_order_no,
+              ${hasOutboundOrderName(db) ? 'o.order_name' : 'NULL'} AS order_name, o.warehouse_remark,
               ref_in.order_no AS ref_inbound_order_no,
               ref_out.order_no AS ref_outbound_order_no,
               (SELECT COUNT(*) FROM outbound_orders c
@@ -306,6 +322,8 @@ export function listOutbounds(query = {}) {
         correctionType: r.correction_type ?? null,
         workOrderId: r.work_order_id ?? null,
         workOrderNo: r.work_order_no ?? null,
+        orderName: r.order_name ?? null,
+        warehouseRemark: r.warehouse_remark ?? null,
         woIssueKind: r.wo_issue_kind ?? null,
         woIssueKindLabel: r.wo_issue_kind ? WO_ISSUE_KIND_LABEL[r.wo_issue_kind] || r.wo_issue_kind : null,
         correctionAddCount: Number(r.correction_add_count || 0),
@@ -355,7 +373,7 @@ export function createOutbound(body, operatorId, { inTransaction } = {}) {
   if (!['production', 'scrap', 'other'].includes(outboundType)) {
     throw new AppError('出库类型无效', 400);
   }
-  const items = validateItems(body.items || []);
+  const items = validateItems(body.items || [], !!body.workOrderId || !!body.refInboundOrderId || body.correctionType === 'cut');
   const db = getDb();
   const correctionRef = validateOutboundCorrectionRef(db, body);
   const woLink = resolveWorkOrderLink(db, body, correctionRef);
@@ -384,6 +402,7 @@ export function createOutbound(body, operatorId, { inTransaction } = {}) {
         woLink.woIssueKind
       );
     const orderId = Number(result.lastInsertRowid);
+    saveOrderName(db, orderId, body);
     const insertItem = db.prepare(
       `INSERT INTO outbound_items (
          outbound_order_id, material_id, quantity, lot_no, batch_id, brand,
@@ -391,7 +410,7 @@ export function createOutbound(body, operatorId, { inTransaction } = {}) {
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(
+      const inserted = insertItem.run(
         orderId,
         it.materialId,
         it.quantity,
@@ -402,6 +421,7 @@ export function createOutbound(body, operatorId, { inTransaction } = {}) {
         it.refOutboundItemId,
         it.remark
       );
+      saveSelection(db, Number(inserted.lastInsertRowid), it);
     }
     return getOutbound(orderId);
   });
@@ -417,7 +437,7 @@ export function updateOutbound(id, body) {
   if (!['production', 'scrap', 'other'].includes(outboundType)) {
     throw new AppError('出库类型无效', 400);
   }
-  const items = validateItems(body.items || []);
+  const items = validateItems(body.items || [], !!current.work_order_id || !!current.ref_inbound_order_id);
 
   db.exec('BEGIN');
   try {
@@ -435,13 +455,15 @@ export function updateOutbound(id, body) {
         : current.warehouse_remark,
       Number(id)
     );
+    saveOrderName(db, Number(id), body);
     db.prepare('DELETE FROM outbound_items WHERE outbound_order_id = ?').run(Number(id));
     const insertItem = db.prepare(
-      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, brand, remark)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO outbound_items (outbound_order_id, material_id, quantity, lot_no, batch_id, brand, remark, ref_inbound_item_id, ref_outbound_item_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const it of items) {
-      insertItem.run(Number(id), it.materialId, it.quantity, it.lotNo, it.batchId, it.brand, it.remark);
+      const inserted = insertItem.run(Number(id), it.materialId, it.quantity, it.lotNo, it.batchId, it.brand, it.remark, it.refInboundItemId, it.refOutboundItemId);
+      saveSelection(db, Number(inserted.lastInsertRowid), it);
     }
     db.exec('COMMIT');
     return getOutbound(id);
@@ -499,6 +521,8 @@ export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
 
     // 先汇总校验，避免部分成功
     for (const it of items) {
+      if (!order.work_order_id && !order.ref_inbound_order_id && order.correction_type !== 'cut'
+        && readSelection(db, it).selectionMode === 'restricted') continue;
       if (it.batch_id) {
         const batch = db
           .prepare('SELECT remaining_qty, lot_no, material_id FROM inventory_batches WHERE id = ?')
@@ -527,7 +551,20 @@ export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
     }
 
     for (const it of items) {
-      const match = batchMatchForOutboundItem(it);
+      const protectedFlow = !!order.work_order_id || !!order.ref_inbound_order_id || order.correction_type === 'cut';
+      const match = protectedFlow ? batchMatchForOutboundItem(it) : {};
+      let eligibleBatchIds;
+      if (!protectedFlow) {
+        const selection = readSelection(db, it);
+        if (selection.selectionMode === 'restricted') {
+          const batches = listBatchesByMaterial(it.material_id);
+          const eligible = selectOutboundBatches(batches, selection, it.batch_id);
+          const total = batches.reduce((sum, b) => sum + Number(b.remainingQty), 0);
+          const available = eligible.reduce((sum, b) => sum + Number(b.remainingQty), 0);
+          if (available < it.quantity) throw new AppError(`总库存：${total}；符合指定条件：${available}；不足：${it.quantity - available}`, 400);
+          eligibleBatchIds = eligible.map((b) => b.id);
+        }
+      }
       applyOutbound({
         materialId: it.material_id,
         quantity: it.quantity,
@@ -541,6 +578,7 @@ export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
         txnType: 'outbound',
         inboundRemarkMatch: match.inboundRemarkMatch,
         inboundBrandMatch: match.inboundBrandMatch,
+        eligibleBatchIds,
       });
     }
 

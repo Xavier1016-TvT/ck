@@ -179,6 +179,7 @@ export function applyOutboundFifo({
   txnType = 'outbound',
   inboundRemarkMatch,
   inboundBrandMatch,
+  eligibleBatchIds,
 }) {
   const needQty = Number(quantity);
   if (!Number.isFinite(needQty) || needQty <= 0) {
@@ -216,6 +217,9 @@ export function applyOutboundFifo({
     const want = String(inboundRemarkMatch).trim();
     batches = rows.filter((b) => String(b.inbound_remark || '').trim() === want);
   }
+
+  // Optional candidate policy only; FIFO ordering and allocation remain unchanged.
+  if (eligibleBatchIds) batches = batches.filter((b) => eligibleBatchIds.includes(b.id));
 
   let left = needQty;
   const allocs = [];
@@ -404,6 +408,7 @@ export function applyOutbound({
   txnType = 'outbound',
   inboundRemarkMatch,
   inboundBrandMatch,
+  eligibleBatchIds,
 }) {
   if (batchId) {
     return applyOutboundFromBatch({
@@ -431,6 +436,7 @@ export function applyOutbound({
     txnType,
     inboundRemarkMatch,
     inboundBrandMatch,
+    eligibleBatchIds,
   });
 }
 

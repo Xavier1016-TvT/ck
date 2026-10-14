@@ -3,6 +3,8 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config/index.js';
+import { createOutboundSelectionSchema } from './outboundSelectionSchema.js';
+import { ensureOutboundOrderName } from './outboundOrderName.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -57,6 +59,8 @@ export function runSchema(database = getDb()) {
   const schemaFile = path.join(__dirname, 'schema.sql');
   const sql = fs.readFileSync(schemaFile, 'utf8');
   database.exec(sql);
+  createOutboundSelectionSchema(database);
+  ensureOutboundOrderName(database);
 }
 
 export function closeDatabase() {

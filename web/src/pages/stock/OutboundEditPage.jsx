@@ -15,6 +15,7 @@ import {
 import { PlusOutlined } from '@ant-design/icons';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import MaterialSelect from '../../components/MaterialSelect';
+import OutboundStrategySelect from '../../components/OutboundStrategySelect';
 import Table from '../../components/StickyTable';
 import {
   confirmOutbound,
@@ -28,89 +29,27 @@ import { openStockSimilarAlert } from '../../components/SimilarMaterialAlert';
 
 const { Title, Text } = Typography;
 
-const DEFAULT_BATCH_LABEL = '默认';
-
-function hasUsefulRemark(v) {
-  if (v == null) return false;
-  const s = String(v).trim();
-  return s !== '' && s !== '0';
-}
-
-function isDefaultInboundRemark(v) {
-  if (v == null) return true;
-  const s = String(v).trim();
-  return s === '' || s === '0';
-}
-
-function remarkSelectValue(remark) {
-  const s = String(remark || '').trim();
-  if (!s || s === '0' || s === DEFAULT_BATCH_LABEL) return DEFAULT_BATCH_LABEL;
-  return s;
-}
-
-function batchMetaFromList(list) {
-  const brands = new Map();
-  const remarks = new Map();
-  let defaultQty = 0;
-  for (const b of list || []) {
-    const qty = Number(b.remainingQty) || 0;
-    if (qty <= 0) continue;
-    const brandDefault = isDefaultInboundRemark(b.inboundBrand);
-    const remarkDefault = isDefaultInboundRemark(b.inboundRemark);
-    if (brandDefault && remarkDefault) defaultQty += qty;
-    if (!brandDefault) {
-      const key = String(b.inboundBrand).trim();
-      const prev = brands.get(key);
-      if (prev) prev.remainingQty += qty;
-      else brands.set(key, { value: key, label: key, remainingQty: qty });
-    }
-    if (!remarkDefault) {
-      const key = String(b.inboundRemark).trim();
-      const prev = remarks.get(key);
-      if (prev) prev.remainingQty += qty;
-      else remarks.set(key, { value: key, label: key, remainingQty: qty });
-    }
-  }
-  const brandOptions = [...brands.values()].map((g) => ({
-    ...g,
-    label: `${g.label}（剩 ${g.remainingQty}）`,
-  }));
-  const remarkOptions = [];
-  if (defaultQty > 0) {
-    remarkOptions.push({
-      value: DEFAULT_BATCH_LABEL,
-      label: `${DEFAULT_BATCH_LABEL}（剩 ${defaultQty}）`,
-      remainingQty: defaultQty,
-    });
-  }
-  for (const g of remarks.values()) {
-    remarkOptions.push({
-      ...g,
-      label: `${g.label}（剩 ${g.remainingQty}）`,
-    });
-  }
-  return { brandOptions, remarkOptions };
-}
-
-function pickDefaultRemark(remarkOptions) {
-  if ((remarkOptions || []).some((o) => o.value === DEFAULT_BATCH_LABEL)) return DEFAULT_BATCH_LABEL;
-  return DEFAULT_BATCH_LABEL;
+function batchMetaFromList(batches) {
+  const list = batches.filter((b) => Number(b.remainingQty) > 0);
+  const options = (field) => [...new Set(list.map((b) => String(b[field] || '').trim()).filter(Boolean))].map((value) => ({ value, label: value }));
+  return { batches: list, brandOptions: options('inboundBrand'), supplierOptions: options('inboundSupplier'),
+    remarkOptions: [{ value: '默认', label: '默认（无品牌/特殊备注）' }, ...options('inboundRemark').filter((o) => o.value !== '默认')] };
 }
 
 function emptyRow(key = Date.now()) {
-  return {
-    key,
-    materialId: undefined,
-    materialCode: '',
-    spec: '',
-    package: '',
-    brand: undefined,
-    quantity: 1,
-    batchId: undefined,
-    remark: DEFAULT_BATCH_LABEL,
-    brandOptions: [],
-    remarkOptions: [],
-  };
+  return { key, materialId: undefined, materialCode: '', spec: '', package: '', quantity: 1,
+    selectionMode: 'fifo', selectionBrand: null, selectionSupplier: null, selectionRemark: null,
+    batchId: undefined, brand: undefined, remark: '', batches: [], brandOptions: [], supplierOptions: [], remarkOptions: [] };
+}
+
+function matchingBatches(row) {
+  if (row.selectionMode !== 'restricted') return row.batches || [];
+  const clean = (v) => String(v ?? '').trim();
+  const empty = (v) => !clean(v) || clean(v) === '0';
+  return (row.batches || []).filter((b) => (!row.batchId || Number(b.id) === Number(row.batchId)) &&
+    (!row.selectionBrand || clean(b.inboundBrand) === row.selectionBrand) &&
+    (!row.selectionSupplier || clean(b.inboundSupplier) === row.selectionSupplier) &&
+    (!row.selectionRemark || (row.selectionRemark === '默认' ? empty(b.inboundBrand) && empty(b.inboundRemark) : clean(b.inboundRemark) === row.selectionRemark)));
 }
 
 export default function OutboundEditPage() {
@@ -130,7 +69,7 @@ export default function OutboundEditPage() {
   const [draftReady, setDraftReady] = useState(false);
   const [dataRevision, setDataRevision] = useState(0);
   const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: `${id}:${dataRevision}`,
-    values: items.map((row) => [row.materialId, row.quantity, row.brand, row.remark]),
+    values: items.map((row) => [row.materialId, row.quantity, row.brand, row.remark, row.selectionMode, row.selectionBrand, row.selectionSupplier, row.selectionRemark, row.batchId]),
   });
   const [workOrderLink, setWorkOrderLink] = useState(null);
   const [batchAllocRows, setBatchAllocRows] = useState([]);
@@ -158,10 +97,7 @@ export default function OutboundEditPage() {
 
   function availableForRow(row) {
     if (row.currentQty == null) return null;
-    if (hasUsefulRemark(row.brand)) {
-      return row.brandOptions?.find((o) => o.value === row.brand)?.remainingQty ?? 0;
-    }
-    return row.remarkOptions?.find((o) => o.value === remarkSelectValue(row.remark))?.remainingQty ?? 0;
+    return row.selectionMode === 'restricted' ? matchingBatches(row).reduce((sum, b) => sum + Number(b.remainingQty), 0) : row.currentQty;
   }
   function shortageForRow(row) {
     const available = availableForRow(row);
@@ -169,15 +105,15 @@ export default function OutboundEditPage() {
   }
 
   async function loadBatchOptions(materialId) {
-    if (!materialId) return { brandOptions: [], remarkOptions: [], currentQty: 0 };
+    if (!materialId) return { ...batchMetaFromList([]), currentQty: 0 };
     try {
       const data = await fetchMaterialBatches(materialId);
       const list = data.list || [];
-      const { brandOptions, remarkOptions } = batchMetaFromList(list);
+      const meta = batchMetaFromList(list);
       const currentQty = list.reduce((sum, b) => sum + Number(b.remainingQty || 0), 0);
-      return { brandOptions, remarkOptions, currentQty };
+      return { ...meta, currentQty };
     } catch {
-      return { brandOptions: [], remarkOptions: [], currentQty: 0 };
+      return { ...batchMetaFromList([]), currentQty: 0 };
     }
   }
 
@@ -189,16 +125,12 @@ export default function OutboundEditPage() {
       setBatchAllocRows([]);
       const mid = materialId ? Number(materialId) : undefined;
       if (mid) {
-        loadBatchOptions(mid).then(({ brandOptions, remarkOptions, currentQty }) => {
+        loadBatchOptions(mid).then((meta) => {
           setItems([
             {
               ...emptyRow(1),
               materialId: mid,
-              brandOptions,
-              remarkOptions,
-              currentQty,
-              brand: undefined,
-              remark: pickDefaultRemark(remarkOptions),
+              ...meta,
             },
           ]);
         });
@@ -218,39 +150,24 @@ export default function OutboundEditPage() {
       .then(async (data) => {
         const mapped = await Promise.all(
           (data.items || []).map(async (it, idx) => {
-            let brandOptions = [];
-            let remarkOptions = [];
-            let stockQty = it.currentQty;
-            if (data.status === 'draft') {
-              const loaded = await loadBatchOptions(it.materialId);
-              brandOptions = loaded.brandOptions;
-              remarkOptions = loaded.remarkOptions;
-              stockQty = loaded.currentQty;
-            } else {
-              if (hasUsefulRemark(it.brand)) {
-                brandOptions = [{ value: String(it.brand).trim(), label: String(it.brand).trim() }];
-              }
-              if (hasUsefulRemark(it.remark) && it.remark !== DEFAULT_BATCH_LABEL) {
-                remarkOptions = [
-                  { value: String(it.remark).trim(), label: String(it.remark).trim() },
-                ];
-              } else {
-                remarkOptions = [{ value: DEFAULT_BATCH_LABEL, label: DEFAULT_BATCH_LABEL }];
-              }
-            }
+            const meta = data.status === 'draft' ? await loadBatchOptions(it.materialId) : { ...batchMetaFromList([]), currentQty: it.currentQty };
             return {
-              key: idx + 1,
+              ...emptyRow(idx + 1),
+              ...meta,
               materialId: it.materialId,
               materialCode: it.materialCode || '',
               spec: it.spec || '',
               package: it.package || '',
-              brand: hasUsefulRemark(it.brand) ? String(it.brand).trim() : undefined,
+              brand: it.brand,
+              selectionMode: it.selectionMode || (it.batchId ? 'restricted' : 'fifo'),
+              selectionBrand: it.selectionBrand,
+              selectionSupplier: it.selectionSupplier,
+              selectionRemark: it.selectionRemark,
+              refInboundItemId: it.refInboundItemId,
+              refOutboundItemId: it.refOutboundItemId,
               quantity: it.quantity,
-              batchId: undefined,
-              remark: remarkSelectValue(it.remark),
-              currentQty: stockQty,
-              brandOptions,
-              remarkOptions,
+              batchId: it.batchId,
+              remark: it.remark,
               batchAllocs: it.batchAllocs || [],
             };
           })
@@ -261,6 +178,7 @@ export default function OutboundEditPage() {
           department: data.department,
           expressNo: data.expressNo,
           warehouseRemark: data.warehouseRemark,
+          orderName: data.orderName,
         });
         setOrderNo(data.orderNo);
         setOrderTimes({ createdAt: data.createdAt, confirmedAt: data.confirmedAt });
@@ -308,7 +226,7 @@ export default function OutboundEditPage() {
   }
 
   async function onMaterialChange(index, mid, mat) {
-    const { brandOptions, remarkOptions, currentQty } = await loadBatchOptions(mid);
+    const meta = await loadBatchOptions(mid);
     patchRow(index, {
       materialId: mid,
       materialCode: mat?.materialCode || '',
@@ -317,10 +235,9 @@ export default function OutboundEditPage() {
       package: mat?.package || '',
       brand: undefined,
       batchId: undefined,
-      remark: pickDefaultRemark(remarkOptions),
-      brandOptions,
-      remarkOptions,
-      currentQty,
+      remark: '',
+      selectionMode: 'fifo', selectionBrand: null, selectionSupplier: null, selectionRemark: null,
+      ...meta,
     });
   }
 
@@ -328,6 +245,11 @@ export default function OutboundEditPage() {
     const values = await form.validateFields();
     if (!items.length || items.some((it) => !it.materialId || !it.quantity)) {
       message.warning('请完善明细物料和数量');
+      return;
+    }
+    if (!workOrderLink && items.some((it) => !it.refInboundItemId && it.selectionMode === 'restricted'
+      && ![it.selectionBrand, it.selectionSupplier, it.batchId, it.selectionRemark].some((v) => v != null && v !== ''))) {
+      message.warning('请完成指定类型和具体条件的选择，或返回FIFO自动出库');
       return;
     }
     if (andConfirm) {
@@ -355,9 +277,11 @@ export default function OutboundEditPage() {
       items: items.map((it) => ({
         materialId: it.materialId,
         quantity: it.quantity,
-        batchId: null,
-        brand: hasUsefulRemark(it.brand) ? String(it.brand).trim() : null,
-        remark: remarkSelectValue(it.remark),
+        batchId: it.selectionMode === 'restricted' || workOrderLink || it.refInboundItemId ? it.batchId : null,
+        selectionMode: it.selectionMode,
+        selectionBrand: it.selectionBrand, selectionSupplier: it.selectionSupplier, selectionRemark: it.selectionRemark,
+        brand: it.brand || null, remark: it.remark || null,
+        refInboundItemId: it.refInboundItemId, refOutboundItemId: it.refOutboundItemId,
       })),
     };
     setSaving(true);
@@ -438,30 +362,11 @@ export default function OutboundEditPage() {
       render: (v) => v || '-',
     },
     {
-      title: '品牌',
-      dataIndex: 'brand',
-      width: 180,
-      render: (v, row, index) =>
-        readonly ? (
-          v || '-'
-        ) : (
-          <Select
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            placeholder="有品牌先选"
-            style={{ width: '100%' }}
-            value={hasUsefulRemark(v) ? v : undefined}
-            options={row.brandOptions || []}
-            notFoundContent={row.materialId ? '该物料没有带品牌的批次' : '请先选物料'}
-            onChange={(val) =>
-              patchRow(index, {
-                batchId: undefined,
-                brand: hasUsefulRemark(val) ? val : undefined,
-              })
-            }
-          />
-        ),
+      title: '出库策略',
+      width: 280,
+      render: (_, row, index) => workOrderLink || row.refInboundItemId
+        ? <Text>沿用原单规则{row.brand ? ` · ${row.brand}` : ''}</Text>
+        : <OutboundStrategySelect row={row} readonly={readonly} onChange={(patch) => patchRow(index, patch)} />,
     },
     {
       title: '数量',
@@ -486,69 +391,16 @@ export default function OutboundEditPage() {
       render: (v) => (v === undefined || v === null ? '-' : <strong>{v}</strong>),
     },
     {
-      title: '库存提示', width: 160,
-      render: (_, row) => shortageForRow(row) > 0
-        ? <Text type="danger" strong>库存不足 · 缺 {shortageForRow(row)}（所选范围）</Text>
-        : null,
+      title: '库存提示', width: 180,
+      render: (_, row) => <Space direction="vertical" size={0}>
+        {!readonly && row.selectionMode === 'restricted' && <Text>符合指定条件：{availableForRow(row) ?? '-'}</Text>}
+        {shortageForRow(row) > 0 && <Text type="danger" strong>不足：{shortageForRow(row)}</Text>}
+      </Space>,
     },
     {
-      title: '备注',
-      dataIndex: 'remark',
-      width: 320,
-      render: (v, row, index) => {
-        const selected = remarkSelectValue(v);
-        if (readonly) {
-          return (
-            <Text copyable style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-              {selected}
-            </Text>
-          );
-        }
-        return (
-          <div>
-            <Select
-              showSearch
-              optionFilterProp="label"
-              placeholder="不选品牌再选备注；都不选扣默认"
-              style={{ width: '100%' }}
-              popupMatchSelectWidth={false}
-              listHeight={360}
-              value={selected}
-              options={row.remarkOptions || []}
-              optionRender={(ori) => (
-                <div
-                  style={{
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-all',
-                    lineHeight: 1.4,
-                    userSelect: 'text',
-                    padding: '2px 0',
-                  }}
-                >
-                  {ori.data?.label}
-                </div>
-              )}
-              styles={{ popup: { root: { minWidth: 520, maxWidth: 760 } } }}
-              onChange={(val) =>
-                patchRow(index, {
-                  batchId: undefined,
-                  remark: remarkSelectValue(val),
-                })
-              }
-              notFoundContent={row.materialId ? '该物料没有在库批次' : '请先选物料'}
-            />
-            {selected ? (
-              <Text
-                copyable
-                type="secondary"
-                style={{ display: 'block', marginTop: 4, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
-              >
-                {selected}
-              </Text>
-            ) : null}
-          </div>
-        );
-      },
+      title: '备注', dataIndex: 'remark', width: 220,
+      render: (v, row, index) => readonly ? <Text>{v || '-'}</Text> :
+        <Input.TextArea aria-label="出库备注" value={v} placeholder="记录用途，不参与批次筛选" autoSize={{ minRows: 1, maxRows: 4 }} onChange={(e) => patchRow(index, { remark: e.target.value })} />,
     },
     ...(readonly
       ? []
@@ -619,6 +471,9 @@ export default function OutboundEditPage() {
         <Form.Item name="warehouseRemark" label="整单备注">
           <Input style={{ width: 220 }} />
         </Form.Item>
+        <Form.Item name="orderName" label="订单名称">
+          <Input style={{ width: 260 }} placeholder="选填" />
+        </Form.Item>
       </Form>
       {workOrderLink ? (
         <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
@@ -631,7 +486,7 @@ export default function OutboundEditPage() {
         </Text>
       ) : (
         <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
-          出库扣批：有品牌先选品牌；不选品牌再选备注；品牌和备注都不选，就扣没有特殊品牌/备注的默认库存。生产寄送请走备料表确认，会自动出库。
+          默认FIFO自动出库：同物料按入库先后扣减，不受品牌或备注影响。需要限制时选择“指定条件出库”，再选择指定类型和具体值。生产寄送仍从备料表办理。
         </Text>
       )}
 
