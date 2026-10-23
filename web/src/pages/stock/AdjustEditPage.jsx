@@ -86,6 +86,7 @@ export default function AdjustEditPage() {
             key: idx + 1,
             materialId: it.materialId,
             materialCode: it.materialCode || '',
+              currentMaterialCode: it.currentMaterialCode,
             materialName: it.materialName || '',
             spec: it.spec || '',
             package: it.package || '',

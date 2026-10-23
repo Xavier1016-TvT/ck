@@ -1,3 +1,4 @@
+import { currentCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { PRODUCT_KIND } from '../constants/products.js';
@@ -284,6 +285,7 @@ function mapFactorySendItem(row) {
     id: row.id,
     materialId: row.material_id || null,
     materialCode: row.material_code,
+    currentMaterialCode: currentCode(getDb(), row.material_id, row.material_code),
     materialName: row.material_name || null,
     spec: row.spec || null,
     package: row.package || null,
@@ -435,6 +437,7 @@ export function computeMatch(workOrderId) {
         lineNo: it.line_no,
         materialId: it.material_id,
         materialCode: it.material_code,
+        currentMaterialCode: currentCode(getDb(), it.material_id, it.material_code),
         materialName: it.material_name,
         spec: it.spec,
         package: it.package,

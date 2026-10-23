@@ -1,3 +1,4 @@
+import { currentCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { computeMatch, startProduction, updateMilestones, rebuildBomSnapshotFromLatest } from './workOrderService.js';
@@ -57,6 +58,7 @@ function mapItem(row, sources = [], stockView = {}) {
     snapshotId: row.snapshot_id || null,
     materialId: row.material_id || null,
     materialCode: row.material_code,
+    currentMaterialCode: currentCode(getDb(), row.material_id, row.material_code),
     materialName: row.material_name || null,
     spec: row.spec || null,
     package: row.package || null,

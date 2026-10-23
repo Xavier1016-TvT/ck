@@ -1,3 +1,4 @@
+import { historicalCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
@@ -33,7 +34,8 @@ function mapKit(row, items = []) {
     items: items.map((it) => ({
       id: it.id,
       materialId: it.material_id,
-      materialCode: it.material_code,
+      materialCode: historicalCode(getDb(), 'kit_items', it.id, it.material_code),
+    currentMaterialCode: it.material_code,
       materialName: it.material_name,
       spec: it.spec,
       package: it.package,

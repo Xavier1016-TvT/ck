@@ -1,4 +1,5 @@
 import { summary as looseSummary } from './looseMaterialService.js';
+import { correctionAvailable } from '../db/materialCorrectionSchema.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import {
@@ -20,6 +21,8 @@ function mapMaterial(row) {
   if (!row) return null;
   return {
     id: row.id,
+    correctionRevision: row.correction_revision ?? null,
+    correctionEnabled: row.correction_revision != null,
     materialCode: row.material_code,
     materialName: row.material_name,
     spec: row.spec,
@@ -542,6 +545,7 @@ function nextSerialForCodePrefix(prefix, { alsoProducts = false } = {}) {
       .all(like);
     rows.push(...productRows);
   }
+  if (correctionAvailable(db)) rows.push(...db.prepare('SELECT code FROM material_code_registry').all());
   return nextSerialFromCodes(
     rows.map((row) => row.code),
     prefix
@@ -554,6 +558,10 @@ export function checkMaterialCode(body = {}) {
   if (!code) throw new AppError('编码不能为空', 400);
   const excludeId = body.excludeId != null ? Number(body.excludeId) : null;
   const db = getDb();
+  if (correctionAvailable(db)) {
+    const reserved = db.prepare('SELECT material_id FROM material_code_registry WHERE code=? COLLATE NOCASE').get(code);
+    if (reserved && reserved.material_id !== excludeId) return { exists: true, historicalReserved: true, material: { id: reserved.material_id, materialCode: code } };
+  }
   const row = db
     .prepare(
       `SELECT id, material_code, material_name, spec, package, manufacturer, remark,
@@ -573,6 +581,7 @@ export function checkMaterialCode(body = {}) {
 }
 
 export function listMaterials(query = {}) {
+  const db = getDb();
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(200, Math.max(1, Number(query.pageSize) || 50));
   const offset = (page - 1) * pageSize;
@@ -584,10 +593,11 @@ export function listMaterials(query = {}) {
   const keyword = String(query.q || query.keyword || '').trim();
   if (keyword) {
     where.push(
-      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ? OR IFNULL(m.manufacturer,'') LIKE ? OR IFNULL(m.subcategory,'') LIKE ? OR IFNULL(m.func_type,'') LIKE ? OR IFNULL(m.remark,'') LIKE ?)`
+      `(m.material_code LIKE ? OR m.material_name LIKE ? OR IFNULL(m.spec,'') LIKE ? OR IFNULL(m.package,'') LIKE ? OR IFNULL(m.manufacturer,'') LIKE ? OR IFNULL(m.subcategory,'') LIKE ? OR IFNULL(m.func_type,'') LIKE ? OR IFNULL(m.remark,'') LIKE ? ${correctionAvailable(db) ? 'OR EXISTS(SELECT 1 FROM material_code_registry cr WHERE cr.material_id=m.id AND cr.code LIKE ?)' : ''})`
     );
     const like = `%${keyword}%`;
     params.push(like, like, like, like, like, like, like, like);
+    if (correctionAvailable(db)) params.push(like);
   }
   const categoryVals = parseFilterList(query.category).map((c) => resolveCategoryCode(c));
   if (categoryVals.length) {
@@ -622,7 +632,6 @@ export function listMaterials(query = {}) {
   }
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-  const db = getDb();
 
   const total = db
     .prepare(`SELECT COUNT(*) AS cnt FROM materials m ${whereSql}`)
@@ -900,6 +909,7 @@ export function updateMaterial(id, body) {
     .prepare('SELECT * FROM materials WHERE id = ?')
     .get(Number(id));
   if (!current) throw new AppError('物料不存在', 404);
+  if (correctionAvailable(getDb()) && (body.correctionRevision == null || Number(body.correctionRevision) !== current.correction_revision)) throw new AppError('档案已变化或版本信息缺失，请重新打开后保存', 409);
 
   const data = normalizePayload(body, { partial: true });
   const merged = {

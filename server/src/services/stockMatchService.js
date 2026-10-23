@@ -1,3 +1,4 @@
+import { findMaterialByCode } from './materialCorrectionService.js';
 /**
  * 出入库：匹配确认后生成草稿单据
  */
@@ -34,11 +35,7 @@ function resolveMatchedItems(rawItems, { requireStock = false } = {}) {
       materialId = mat.id;
       materialCode = mat.material_code;
     } else if (materialCode) {
-      const mat = db
-        .prepare(
-          `SELECT id, material_code, manufacturer, status FROM materials WHERE UPPER(material_code) = UPPER(?)`
-        )
-        .get(materialCode);
+      const mat = findMaterialByCode(db, materialCode);
       if (!mat) throw new AppError(`第 ${lineNo} 行编码不存在：${materialCode}`, 400);
       if (mat.status !== 1) throw new AppError(`第 ${lineNo} 行物料已停用`, 400);
       materialId = mat.id;

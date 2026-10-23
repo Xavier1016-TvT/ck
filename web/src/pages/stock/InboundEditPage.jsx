@@ -98,6 +98,7 @@ export default function InboundEditPage() {
             key: idx + 1,
             materialId: it.materialId,
             materialCode: it.materialCode || '',
+              currentMaterialCode: it.currentMaterialCode,
             spec: it.spec || '',
             package: it.package || '',
             quantity: it.quantity,

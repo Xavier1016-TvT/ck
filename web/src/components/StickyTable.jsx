@@ -26,6 +26,13 @@ export default function StickyTable({ sticky, scroll, className, ...rest }) {
   return (
     <Table
       {...rest}
+      columns={rest.columns?.map((column) => column.dataIndex !== 'materialCode' ? column : {
+        ...column,
+        render: (value, row, index) => <>
+          {column.render ? column.render(value, row, index) : value}
+          {row.currentMaterialCode && row.currentMaterialCode !== value && <small style={{ display: 'block', color: '#ad6800', whiteSpace: 'normal' }}>当前：{row.currentMaterialCode}</small>}
+        </>,
+      })}
       scroll={scroll}
       sticky={resolvedSticky}
       className={['app-sticky-table', className].filter(Boolean).join(' ')}

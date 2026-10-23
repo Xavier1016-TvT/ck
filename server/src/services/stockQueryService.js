@@ -1,3 +1,4 @@
+import { historicalCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { getCategoryLabel, resolveCategoryCode } from '../constants/categories.js';
 import { listTxnBatchLines } from './inventoryService.js';
@@ -295,7 +296,8 @@ export function listStockTransactions(query = {}) {
       id: r.id,
       txnNo: r.txn_no,
       materialId: r.material_id,
-      materialCode: r.material_code,
+      materialCode: historicalCode(getDb(), 'stock_transactions', r.id, r.material_code),
+      currentMaterialCode: r.material_code,
       materialName: r.material_name,
       spec: r.spec,
       package: r.package,

@@ -156,6 +156,7 @@ export default function OutboundEditPage() {
               ...meta,
               materialId: it.materialId,
               materialCode: it.materialCode || '',
+              currentMaterialCode: it.currentMaterialCode,
               spec: it.spec || '',
               package: it.package || '',
               brand: it.brand,
@@ -199,6 +200,7 @@ export default function OutboundEditPage() {
             flat.push({
               key: `${it.id}-${a.id}`,
               materialCode: it.materialCode || '',
+              currentMaterialCode: it.currentMaterialCode,
               spec: it.spec || '',
               package: it.package || '',
               lotNo: a.lotNo,
@@ -306,6 +308,7 @@ export default function OutboundEditPage() {
             flat.push({
               key: `${it.id}-${a.id}`,
               materialCode: it.materialCode || '',
+              currentMaterialCode: it.currentMaterialCode,
               spec: it.spec || '',
               package: it.package || '',
               lotNo: a.lotNo,

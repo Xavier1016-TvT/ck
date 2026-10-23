@@ -1,3 +1,4 @@
+import { findMaterialByCode, currentCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { PRODUCT_KIND } from '../constants/products.js';
@@ -37,6 +38,7 @@ function mapBom(row, items = null) {
           lineNo: it.line_no,
           materialId: it.material_id,
           materialCode: it.material_code,
+          currentMaterialCode: currentCode(getDb(), it.material_id, it.material_code),
           materialName: it.material_name,
           spec: it.spec,
           package: it.package,
@@ -86,9 +88,7 @@ function resolveItems(rawItems) {
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new AppError(`第 ${idx + 1} 行用量必须大于 0`, 400);
     }
-    const mat = db
-      .prepare('SELECT id, material_code FROM materials WHERE UPPER(material_code) = ?')
-      .get(materialCode);
+    const mat = findMaterialByCode(db, materialCode);
     return {
       lineNo: Number(it.lineNo) || idx + 1,
       materialId: mat ? mat.id : null,

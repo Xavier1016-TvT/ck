@@ -3,10 +3,20 @@ import { ok } from '../utils/response.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import * as materialService from '../services/materialService.js';
 import * as confusionService from '../services/confusionService.js';
+import { correctionContext, previewCorrection, applyCorrection } from '../services/materialCorrectionService.js';
 
 const router = Router();
 
 router.use(authenticate);
+router.get('/:id/correction', authorize('admin', 'warehouse'), (req, res, next) => {
+  try { return ok(res, correctionContext(req.params.id)); } catch (e) { next(e); }
+});
+router.post('/:id/correction-preview', authorize('admin', 'warehouse'), (req, res, next) => {
+  try { return ok(res, previewCorrection(req.params.id, req.body)); } catch (e) { next(e); }
+});
+router.post('/:id/correction', authorize('admin', 'warehouse'), (req, res, next) => {
+  try { return ok(res, applyCorrection(req.params.id, req.body, req.user.id)); } catch (e) { next(e); }
+});
 
 /** GET /api/materials */
 router.get('/', (req, res, next) => {

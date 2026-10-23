@@ -1,3 +1,4 @@
+import { historicalCode, findMaterialByCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
@@ -32,7 +33,8 @@ function mapOrder(row, items = [], extras = {}) {
   const mappedItems = items.map((it) => ({
     id: it.id,
     materialId: it.material_id,
-    materialCode: it.material_code,
+    materialCode: historicalCode(getDb(), 'inbound_items', it.id, it.material_code),
+    currentMaterialCode: it.material_code,
     materialName: it.material_name,
     spec: it.spec,
     package: it.package,
@@ -212,7 +214,8 @@ export function listInbounds(query = {}) {
         inboundType: r.inbound_type,
         inboundTypeLabel: TYPE_LABEL[r.inbound_type] || r.inbound_type,
         materialId: single ? r.material_id : null,
-        materialCode: single ? r.material_code : null,
+        materialCode: single ? historicalCode(getDb(), 'inbound_items', r.item_id, r.material_code) : null,
+        currentMaterialCode: single ? r.material_code : null,
         materialName: single ? r.material_name : null,
         spec: single ? r.spec : null,
         package: single ? r.package : null,
@@ -434,10 +437,6 @@ export function importInbound(body, operatorId) {
   if (!rows.length) throw new AppError('没有可导入的数据', 400);
 
   const db = getDb();
-  const findByCode = db.prepare(
-    `SELECT id, material_code, material_name, spec, package, manufacturer, status
-     FROM materials WHERE material_code = ?`
-  );
   const resolved = [];
   const failed = [];
 
@@ -452,7 +451,7 @@ export function importInbound(body, operatorId) {
       failed.push({ line: idx + 1, materialCode: code, message: '数量必须大于 0' });
       return;
     }
-    const mat = findByCode.get(code);
+    const mat = findMaterialByCode(db, code);
     if (!mat) {
       failed.push({ line: idx + 1, materialCode: code, message: '物料档案中不存在该编码' });
       return;

@@ -1,3 +1,4 @@
+import MaterialCorrectionModal from './MaterialCorrectionModal';
 import { useDataRefresh } from '../../workspace/useDataRefresh';
 import LooseMaterialSummary from '../../components/LooseMaterialSummary';
 import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
@@ -52,6 +53,8 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [correctionOpen, setCorrectionOpen] = useState(false);
+  useEffect(() => { if (!open) setCorrectionOpen(false); }, [open]);
   const [pasteHover, setPasteHover] = useState(false);
   const [form] = Form.useForm();
   const workspaceActive = useWorkspaceActive();
@@ -131,6 +134,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
   async function saveArchive() {
     const values = await form.validateFields();
     const payload = {
+      correctionRevision: material?.correctionRevision,
       materialName: values.subcategory,
       category: values.category,
       subcategory: values.subcategory,
@@ -387,7 +391,6 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
       onCancel={onClose}
       width={960}
       centered
-      destroyOnHidden
       confirmLoading={saving}
       styles={{
         header: { marginBottom: 0, paddingBottom: 8 },
@@ -409,6 +412,14 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
             <span />
           )}
           <Space>
+            {canEdit && <Button disabled={saving || !material} onClick={() => {
+              const values = form.getFieldsValue();
+              const clean = (v) => String(v ?? '');
+              if (['category','subcategory','spec','package','remark','funcType'].some((key) => clean(values[key]) !== clean(material?.[key])) || clean(values.brand) !== clean(material?.brand) || ['packQty','alternateParts','description'].some((key) => clean(values[key]) !== clean(material?.knowledge?.[key]))) {
+                message.warning('请先保存或取消档案中的未保存修改，再进行分类/编码纠正'); return;
+              }
+              setCorrectionOpen(true);
+            }}>分类/编码纠正</Button>}
             <Button onClick={onClose}>关闭</Button>
             {canEdit ? (
               <Button type="primary" loading={saving} onClick={saveArchive}>
@@ -419,6 +430,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
         </Space>
       }
     >
+      <MaterialCorrectionModal open={correctionOpen && open} visible={workspaceActive} materialId={materialId} onClose={() => setCorrectionOpen(false)} onSaved={() => { load(); onSaved?.(); }} />
       <LooseMaterialSummary materialId={materialId} open={open} />
       {loading || !material ? (
         <Text type="secondary">加载中…</Text>
@@ -438,6 +450,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
               style={itemGap}
             >
               <Select
+                disabled={material?.correctionEnabled}
                 options={categoryOptions}
                 onChange={(v) => {
                   form.setFieldValue('subcategory', undefined);
@@ -452,7 +465,7 @@ export default function MaterialArchiveModal({ open, materialId, onClose, onSave
               rules={[{ required: true, message: '请选择子分类' }]}
               style={itemGap}
             >
-              <Select options={subcategoryOptions} />
+              <Select disabled={material?.correctionEnabled} options={subcategoryOptions} />
             </Form.Item>
             <Form.Item
               name="spec"

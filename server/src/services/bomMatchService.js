@@ -1,3 +1,4 @@
+import { findMaterialByCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { isDnpBomLine } from '../constants/bomDnp.js';
@@ -110,7 +111,7 @@ function findAliasHits({ bomName, bomSpec, bomBrand, bomPackage }) {
   const key = buildAliasKey({ bomName, bomSpec, bomBrand, bomPackage });
   const byKey = db
     .prepare(
-      `SELECT a.*, m.material_name, m.spec, m.package, m.manufacturer
+      `SELECT a.*, m.material_code AS material_code, m.material_name, m.spec, m.package, m.manufacturer
        FROM material_aliases a
        JOIN materials m ON m.id = a.material_id
        WHERE a.alias_key = ? AND m.status = 1`
@@ -135,7 +136,7 @@ function findAliasHits({ bomName, bomSpec, bomBrand, bomPackage }) {
 
   const rows = db
     .prepare(
-      `SELECT a.*, m.material_name, m.spec, m.package, m.manufacturer
+      `SELECT a.*, m.material_code AS material_code, m.material_name, m.spec, m.package, m.manufacturer
        FROM material_aliases a
        JOIN materials m ON m.id = a.material_id
        WHERE m.status = 1
@@ -509,9 +510,7 @@ export function finalizeMatchedItems(rawItems) {
       materialCode = mat.material_code;
       matchStatus = 'matched';
     } else if (materialCode) {
-      const mat = db
-        .prepare('SELECT id, material_code FROM materials WHERE UPPER(material_code) = UPPER(?)')
-        .get(materialCode);
+      const mat = findMaterialByCode(db, materialCode);
       if (mat) {
         materialId = mat.id;
         materialCode = mat.material_code;

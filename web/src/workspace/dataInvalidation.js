@@ -20,6 +20,7 @@ export function mutationTopics(path, method = 'GET', result = {}, body = {}) {
   const parts = path.split('?')[0].split('/').filter(Boolean);
   const [, resource, rawId, ...rest] = parts;
   if (parts[0] !== 'api') return [];
+  if (rest.includes('correction-preview')) return [];
   if (['match-preview', 'suggest-code', 'check-code', 'check-similar'].includes(rawId)
       || (resource === 'materials' && rawId === 'confusion' && rest[0] === 'lookup')) return [];
   const topics = new Set();
@@ -45,6 +46,7 @@ export function mutationTopics(path, method = 'GET', result = {}, body = {}) {
   } else if (resource === 'materials') {
     detail('materials');
     add('inventory', 'search');
+    if (rest.includes('correction')) add('inbounds', 'outbounds', 'adjusts', 'stock-transactions', 'purchases', 'production', 'boms', 'kits');
   } else if (resource === 'purchases') {
     detail('purchases');
     add('production', 'pending-stock', 'home', 'dashboard');

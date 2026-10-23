@@ -1,3 +1,4 @@
+import { historicalCode } from './materialCorrectionService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
@@ -116,7 +117,8 @@ function mapItem(it, orderShipTo = null) {
   return {
     id: it.id,
     materialId: it.material_id,
-    materialCode: it.material_code,
+    materialCode: historicalCode(getDb(), 'purchase_items', it.id, it.material_code),
+    currentMaterialCode: it.material_code,
     materialName: it.material_name,
     spec: it.spec,
     package: it.package,
@@ -214,7 +216,8 @@ function loadReceipts(orderId) {
       id: it.id,
       purchaseItemId: it.purchase_item_id,
       materialId: it.material_id,
-      materialCode: it.material_code,
+      materialCode: historicalCode(getDb(), 'purchase_receipt_items', it.id, it.material_code),
+      currentMaterialCode: it.material_code,
       materialName: it.material_name,
       spec: it.spec,
       package: it.package,
@@ -999,7 +1002,8 @@ export function listPurchasePending(query = {}) {
       id: r.receipt_item_id,
       purchaseItemId: r.purchase_item_id,
       materialId: r.material_id,
-      materialCode: r.material_code,
+      materialCode: historicalCode(db, 'purchase_receipt_items', r.receipt_item_id, r.material_code),
+      currentMaterialCode: r.material_code,
       materialName: r.material_name,
       spec: r.spec,
       package: r.package,
