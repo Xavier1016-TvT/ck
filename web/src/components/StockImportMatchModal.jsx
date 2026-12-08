@@ -41,7 +41,7 @@ function statusTag(status) {
 }
 
 /** 操作列：按编码/型号/规格搜索物料并手动对料（与 BOM 一致） */
-function MaterialSearchSelect({ value, label, onSelect, placeholder = '手动搜索对料（编码/型号/规格）' }) {
+export function MaterialSearchSelect({ value, label, onSelect, fetchOptions, placeholder = '手动搜索对料（编码/型号/规格）' }) {
   const [options, setOptions] = useState([]);
   const [fetching, setFetching] = useState(false);
   const timerRef = useRef(null);
@@ -60,7 +60,7 @@ function MaterialSearchSelect({ value, label, onSelect, placeholder = '手动搜
     }
     setFetching(true);
     try {
-      const data = await fetchMaterials({ q, pageSize: 40 });
+      const data = fetchOptions ? { list: await fetchOptions(q) } : await fetchMaterials({ q, pageSize: 40 });
       const list = data?.list || [];
       setOptions(
         list.map((m) => ({
@@ -134,10 +134,12 @@ function MaterialSearchSelect({ value, label, onSelect, placeholder = '手动搜
 export default function StockImportMatchModal({
   open,
   mode = 'inbound',
+  comparison,
   file,
   onCancel,
   onCreated,
 }) {
+  const [comparisonReselect, setComparisonReselect] = useState({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lines, setLines] = useState([]);
@@ -176,7 +178,7 @@ export default function StockImportMatchModal({
   }, [open]);
 
   useEffect(() => {
-    if (!open || !file) return undefined;
+    if (!open || !file || comparison) return undefined;
     let cancelled = false;
 
     async function runMatch() {
@@ -573,6 +575,31 @@ export default function StockImportMatchModal({
     },
   ];
 
+  if (comparison) {
+    const rows=comparison.rows.map(r=>({...r,key:r.source_row,lineNo:r.source_row,bomSpec:r.model,bomPackage:[r.specification,r.package].filter(Boolean).join(' | '),bomBrand:r.brand,quantity:r.demand}));
+    const asMaterial=t=>({...t,materialCode:t.code,materialName:t.name||t.model,spec:t.specification||t.model,brand:t.brand});
+    const clipped=text=><Tooltip title={String(text??'—')}><div style={{maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{text??'—'}</div></Tooltip>;
+    const info=(r,d)=>{const m=r[d],t=m.material||m.selection?.material;return t?<div style={{minWidth:0}}><strong>{clipped(t.code)}</strong>{clipped([t.name,t.model,t.specification,t.package,t.brand,t.unit].filter(Boolean).join(' | '))}<Text type="secondary">{d==='erp'?'公司可用':'参考净额'}：{d==='erp'?(r.companyAvailable??'—'):(r.referenceCurrent??r.selectedReferenceCurrent??'—')}</Text>{d==='external'&&r.referenceProjected!=null&&clipped('预计余额 '+r.referenceProjected+' · 缺口 '+r.referenceGap)}</div>:'—';};
+    const choose=(r,d,id)=>{setComparisonReselect(v=>({...v,[d+r.source_row]:false}));comparison.onSelect(r,d,id);};
+    const operation=(r,d)=>{const m=r[d],t=m.material||m.selection?.material,k=d+r.source_row;
+      if(r.dnp)return null;
+      if(t&&!comparisonReselect[k]&&m.targetId)return <Button type="link" size="small" onClick={()=>setComparisonReselect(v=>({...v,[k]:true}))}>{d==='erp'?'系统物料改选':'外协物料改选'}</Button>;
+      return <Space direction="vertical" size={4} style={{width:'100%'}}><Text>{d==='erp'?'系统物料':'外协厂物料'}</Text>{!!m.candidates.length&&<Select aria-label={'第'+r.source_row+'行'+d+'候选'} style={{width:'100%',minWidth:0}} popupMatchSelectWidth={false} styles={{popup:{root:{width:520,maxWidth:'88vw'}}}} optionRender={option=><div style={{whiteSpace:'normal',overflowWrap:'anywhere'}}>{option.label}</div>} placeholder="从候选中选择" value={t?.id} options={m.candidates.map(c=>({value:c.id,label:[c.code,c.name,c.model,c.specification,c.package,c.brand,d==='erp'?'公司可用 '+(c.companyAvailable??'—'):'参考净额 '+(c.referenceCurrent??'—')].filter(Boolean).join(' | ')}))} onChange={id=>choose(r,d,id)}/>}<MaterialSearchSelect key={d+r.source_row} value={t?.id} label={t?.code} fetchOptions={q=>comparison.search(d,q).then(list=>list.map(asMaterial))} onSelect={t=>choose(r,d,t.id)}/><Button type="link" size="small" onClick={()=>choose(r,d,null)}>保留未匹配</Button></Space>;
+    };
+    const targets=['erp','external'],tag=m=>statusTag(['auto','remembered','manual'].includes(m.status)?m.status==='auto'?'auto':'resolved':m.status==='dnp'?'NC/DNP':m.status==='unmatched'?'not_found':m.status==='review'?'待改选确认':m.status);
+    const comparisonColumns=[
+      {title:'行',dataIndex:'lineNo',width:'3%'},
+      {title:'型号',width:'9%',render:(_,r)=>clipped(r.bomSpec||r.materialCodeIn||'—')},
+      {title:'规格',width:'9%',render:(_,r)=>clipped(r.bomPackage||'—')},
+      {title:'数量',dataIndex:'quantity',width:'6%',ellipsis:true},
+      {title:'状态',width:'9%',render:(_,r)=><>系统 {tag(r.erp)}<br/>外协 {tag(r.external)}</>},
+      {title:'匹配原因',width:'12%',render:(_,r)=><>{clipped('系统：'+(r.erp.reason||'—'))}{clipped('外协：'+(r.external.reason||'—'))}</>},
+      {title:'系统物料',width:'19%',render:(_,r)=>info(r,'erp')},
+      {title:'外协厂物料',width:'21%',render:(_,r)=>info(r,'external')},
+      {title:'操作',width:'12%',render:(_,r)=><Space direction="vertical" style={{width:'100%',minWidth:0}}>{targets.map(d=><div key={d} style={{width:'100%',minWidth:0}}>{operation(r,d)}</div>)}</Space>},
+    ];
+    return <Modal title="导入 BOM — 匹配结果确认" open={open} width="94vw" style={{top:24}} onCancel={onCancel} destroyOnHidden footer={<><Button onClick={onCancel}>返回</Button><Button type="primary" disabled={comparison.busy||!rows.some(r=>r.erp.targetId||r.external.targetId)} onClick={comparison.onConfirm}>确认对应关系（不扣库存）</Button></>}><Space wrap style={{marginBottom:12}}><Tag>合计 {rows.length} 行 · NC/DNP {rows.filter(r=>r.dnp).length}</Tag>{targets.map(d=>{const active=rows.filter(r=>!r.dnp),auto=active.filter(r=>['auto','remembered'].includes(r[d].status)).length,multiple=active.filter(r=>r[d].status==='multiple').length,missing=active.filter(r=>r[d].status==='unmatched').length;return <span key={d}>{d==='erp'?'系统':'外协'}：自动匹配 {auto} · 多个候选 {multiple} · 未找到 {missing}</span>;})}<Text type="secondary">无编码和未匹配行保留；确认订单只扣已对应的外协需求。对应关系不代表工程替代审批。</Text></Space><Table data-testid="subcontract-bom-match-table" tableLayout="fixed" rowKey="key" size="small" sticky={false} pagination={false} loading={comparison.busy} scroll={{y:'calc(100vh - 320px)'}} dataSource={rows} columns={comparisonColumns}/></Modal>;
+  }
   return (
     <>
       <Modal

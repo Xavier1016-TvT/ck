@@ -1,7 +1,9 @@
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
+import {looseDraftAvailable} from '../db/looseDraftSchema.js';
 
-function tx(fn) {
+function tx(fn, inTransaction=false) {
+  if(inTransaction)return fn(getDb());
   const db = getDb(); db.exec('BEGIN IMMEDIATE');
   try { const result = fn(db); db.exec('COMMIT'); return result; }
   catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -44,6 +46,7 @@ const select = `SELECT r.*,m.material_code,m.spec,m.package,m.manufacturer AS br
  FROM loose_material_records r JOIN materials m ON m.id=r.material_id JOIN loose_material_zones z ON z.id=r.zone_id
  JOIN users c ON c.id=r.created_by JOIN users u ON u.id=r.updated_by`;
 export function list(query = {}) {
+  if(looseDraftAvailable(getDb()))return listCombined(query);
   const where = [], params = [];
   if (query.q?.trim()) {
     const q = '%' + query.q.trim().replace(/[\\%_]/g, '\\$&') + '%';
@@ -63,7 +66,38 @@ export function list(query = {}) {
   const total = db.prepare('SELECT COUNT(*) n FROM (' + select + clause + ')').get(...params).n;
   return { total, page, pageSize, items: db.prepare(select + clause + " ORDER BY CASE r.status WHEN 'available' THEN 0 ELSE 1 END,r.updated_at DESC,r.id DESC LIMIT ? OFFSET ?").all(...params, pageSize, (page-1)*pageSize) };
 }
-export function saveRecord(body, operator, recordId = null) {
+function listCombined(query){
+  const db=getDb(),where=[],params=[];
+  const source=`SELECT r.id,'coded' record_kind,r.material_id,r.zone_id,r.remark,r.status,r.created_at,r.updated_at,
+    m.material_code,m.spec,m.package,m.manufacturer brand,m.material_name name,'' specification,z.name zone_name,
+    c.display_name created_by_name,u.display_name updated_by_name
+    FROM loose_material_records r JOIN materials m ON m.id=r.material_id JOIN loose_material_zones z ON z.id=r.zone_id
+    JOIN users c ON c.id=r.created_by JOIN users u ON u.id=r.updated_by
+    UNION ALL
+    SELECT n.id,'free',NULL,n.zone_id,n.remark,n.status,n.created_at,n.updated_at,
+    NULL,n.name,n.package,n.brand,n.name,n.specification,z.name,c.display_name,u.display_name
+    FROM loose_material_notes n JOIN loose_material_zones z ON z.id=n.zone_id
+    JOIN users c ON c.id=n.created_by JOIN users u ON u.id=n.updated_by`;
+  if(query.q?.trim()){
+    const q='%'+query.q.trim().replace(/[\\%_]/g,'\\$&')+'%';
+    where.push("("+['material_code','spec','package','brand','name','specification','remark'].map(k=>k+" LIKE ? ESCAPE '\\'").join(' OR ')+")");
+    params.push(...Array(7).fill(q));
+  }
+  if(query.zoneId){where.push('zone_id=?');params.push(id(query.zoneId));}
+  if(query.materialId){where.push('material_id=?');params.push(id(query.materialId));}
+  if(query.status){
+    if(!['available','empty'].includes(query.status))throw new AppError('状态无效',400);
+    where.push('status=?');params.push(query.status);
+  }
+  const clause=where.length?' WHERE '+where.join(' AND '):'';
+  const page=Math.max(1,Math.floor(Number(query.page)||1)),pageSize=Math.min(100,Math.max(1,Math.floor(Number(query.pageSize)||30)));
+  const base=' FROM ('+source+') combined'+clause;
+  const total=db.prepare('SELECT COUNT(*) n'+base).get(...params).n;
+  const items=db.prepare('SELECT *'+base+" ORDER BY CASE status WHEN 'available' THEN 0 ELSE 1 END,updated_at DESC,record_kind,id DESC LIMIT ? OFFSET ?")
+    .all(...params,pageSize,(page-1)*pageSize).map(r=>({...r,row_key:r.record_kind+'-'+r.id}));
+  return {total,page,pageSize,items};
+}
+export function saveRecord(body, operator, recordId = null, {inTransaction=false}={}) {
   return tx((db) => {
     const before = recordId ? db.prepare('SELECT * FROM loose_material_records WHERE id=?').get(id(recordId)) : null;
     if (recordId && !before) throw new AppError('散料登记不存在', 404);
@@ -87,7 +121,7 @@ export function saveRecord(body, operator, recordId = null) {
     if (before.remark!==remark) log(db,'remark',{remark:before.remark},{remark},operator,row.id,zoneId);
     if (before.status!==status) log(db,status==='empty'?'empty':'restore',{status:before.status},{status},operator,row.id,zoneId);
     return row;
-  });
+  },inTransaction);
 }
 export function logs(query = {}) {
   const params = [], where = [];

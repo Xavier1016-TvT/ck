@@ -1,5 +1,7 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard, useUnsavedChanges, useWorkspaceActive } from '../../workspace/WorkspaceContext';
+import {useLocalDraft} from '../../workspace/useLocalDraft';
+import {documentRevision} from '../../workspace/localState';
 import { useEffect, useState } from 'react';
 import {
   Button,
@@ -108,6 +110,8 @@ export default function WorkOrderDetailPage() {
   const [assemblies, setAssemblies] = useState([]);
   const returnItemId = Form.useWatch('itemId', shipForm);
   const workspaceActive = useWorkspaceActive();
+  const clearRemarkDraft=useLocalDraft({name:'production-remark',ready:!!wo,
+    enabled:canEdit&&wo?.cockpitStatus!=='closed'&&wo?.cockpitStatus!=='aborted',serverRevision:documentRevision(wo),value:remarkDraft,apply:setRemarkDraft});
   useUnsavedChanges(canEdit && !!wo && remarkDraft !== (wo.remark || ''));
   useDraftGuard({ form: itemForm, ready: itemOpen, enabled: canEdit, resetKey: itemOpen });
   useDraftGuard({ form: shipForm, ready: returnOpen, enabled: canEdit, resetKey: returnOpen });
@@ -131,10 +135,12 @@ export default function WorkOrderDetailPage() {
   }
 
   useEffect(() => {
-    load();
+    let alive=true;
+    load(()=>alive);
     fetchProducts({ kind: 'board', page: 1, pageSize: 200 })
       .then((d) => setAssemblies(d.list || []))
       .catch(() => {});
+    return ()=>{alive=false;};
   }, [id]);
 
   if (!wo) return null;
@@ -273,6 +279,7 @@ export default function WorkOrderDetailPage() {
                 const saved = await updateWorkOrder(id, { remark: next || null });
                 setWo(saved);
                 setRemarkDraft(saved.remark || '');
+                clearRemarkDraft(saved.remark||'');
               } catch (e) {
                 message.error(e.message || '备注保存失败');
               }

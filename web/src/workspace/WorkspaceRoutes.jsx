@@ -2,6 +2,8 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { RequireAdmin } from '../auth/RequireAdmin';
 import HomePage from '../pages/HomePage';
 import LooseMaterialsPage from '../pages/looseMaterials/LooseMaterialsPage';
+import SubcontractPage from '../pages/subcontract/SubcontractPage';
+import SubcontractComparisonPage,{LegacySubcontractOrdersRoute} from '../pages/subcontract/SubcontractComparisonPage';
 import MaterialListPage from '../pages/materials/MaterialListPage';
 import InventoryPage from '../pages/stock/InventoryPage';
 import StockTxnPage from '../pages/stock/StockTxnPage';
@@ -31,6 +33,11 @@ import DashboardPage from '../pages/dashboard/DashboardPage';
 export default function WorkspaceRoutes({ location }) { return <Routes location={location}>
                   <Route path="/home" element={<HomePage />} />
 <Route path="/loose-materials" element={<LooseMaterialsPage />} />
+<Route path="/subcontract" element={<SubcontractPage />} />
+<Route path="/subcontract/imports" element={<SubcontractPage mode="imports" />} />
+<Route path="/subcontract/factories" element={<SubcontractPage mode="factories" />} />
+<Route path="/subcontract/orders" element={<LegacySubcontractOrdersRoute />} />
+<Route path="/subcontract/compare" element={<SubcontractComparisonPage />} />
                   <Route path="/dashboard" element={<DashboardPage />} />
                   <Route element={<RequireAdmin />}>
                     <Route path="/materials" element={<MaterialListPage />} />

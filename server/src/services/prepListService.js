@@ -16,7 +16,7 @@ const STATUS_LABEL = {
 
 function suggestedSendQty(bomQty, view) {
   const remaining = Math.max(0, (Number(bomQty) || 0) - (Number(view.issuedQty) || 0));
-  return Math.max(0, Math.min(remaining, Number(view.bookQty) || 0));
+  return Math.max(0, Math.min(remaining, Number(view.availableForThis) || 0));
 }
 
 function qtyChanged(a, b) {
@@ -49,10 +49,10 @@ function mapItem(row, sources = [], stockView = {}) {
       : Number(row.actual_qty);
   const skip = actualQty != null && Number(actualQty) === 0;
   const canSendQty = row.material_id ? suggestedSendQty(bomQty, stockView) : 0;
-  const availableForThis = available + locked;
+  const availableForThis = Number(stockView.availableForThis) || 0;
   const needPurchase =
     !row.material_id ||
-    (remainingQty > locked && remainingQty > availableForThis);
+    remainingQty > availableForThis;
   return {
     id: row.id,
     snapshotId: row.snapshot_id || null,
@@ -67,6 +67,7 @@ function mapItem(row, sources = [], stockView = {}) {
     stockQty: book,
     bookQty: book,
     availableQty: available,
+    availableForThis,
     lockedQty: locked,
     lockedByOthersQty: lockedByOthers,
     issuedQty: issued,

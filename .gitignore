@@ -20,6 +20,11 @@
 **/*.log
 
 # build
+/outputs/
+/server/private-batch-archives/
+/server/uploads/
+/缺料与库存对照-*.xlsx
+/缺料与库存对照-*.html
 **/dist/
 **/dist-ssr/
 

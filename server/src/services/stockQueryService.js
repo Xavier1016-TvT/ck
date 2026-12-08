@@ -1,4 +1,5 @@
 import { historicalCode } from './materialCorrectionService.js';
+import { frozenTotalSql } from './batchFreezeService.js';
 import { getDb } from '../db/index.js';
 import { getCategoryLabel, resolveCategoryCode } from '../constants/categories.js';
 import { listTxnBatchLines } from './inventoryService.js';
@@ -118,7 +119,7 @@ export function listInventoryFilterOptions() {
   return { packages, specs, locations, subcategories, funcTypes };
 }
 
-export function listInventory(query = {}) {
+export function listInventory(query = {}, { all = false } = {}) {
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 20));
   const offset = (page - 1) * pageSize;
@@ -177,6 +178,7 @@ export function listInventory(query = {}) {
       `SELECT m.id AS material_id, m.material_code, m.material_name, m.spec, m.package, m.manufacturer,
               m.category, m.subcategory, m.func_type, m.unit, m.min_stock,
               i.quantity AS quantity, i.updated_at AS stock_updated_at,
+              ${frozenTotalSql(db, 'm.id')} AS frozen_qty,
               IFNULL((
                 SELECT SUM(l.qty) FROM wo_stock_locks l
                 JOIN work_orders wo ON wo.id = l.work_order_id
@@ -191,9 +193,9 @@ export function listInventory(query = {}) {
        JOIN materials m ON m.id = i.material_id
        ${whereSql}
        ORDER BY m.material_code ASC
-       LIMIT ? OFFSET ?`
+       ${all ? '' : 'LIMIT ? OFFSET ?'}`
     )
-    .all(...params, pageSize, offset);
+    .all(...params, ...(all ? [] : [pageSize, offset]));
 
   return {
     list: rows.map((r) => ({
@@ -212,7 +214,9 @@ export function listInventory(query = {}) {
       quantity: r.quantity,
       bookQty: r.quantity,
       lockedQty: Number(r.locked_qty) || 0,
-      availableQty: Math.max(0, (Number(r.quantity) || 0) - (Number(r.locked_qty) || 0)),
+      frozenQty: r.frozen_qty,
+      unfrozenQty: Math.max(0, r.quantity - r.frozen_qty),
+      availableQty: Math.max(0, r.quantity - r.frozen_qty - (Number(r.locked_qty) || 0)),
       openBatchCount: r.open_batch_count,
       locationRemark: r.location_remark || null,
       stockUpdatedAt: r.stock_updated_at,

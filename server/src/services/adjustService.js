@@ -55,12 +55,18 @@ function loadItems(orderId) {
 }
 
 function validateItems(items) {
+  const seen = new Set();
   if (!Array.isArray(items) || items.length === 0) {
     throw new AppError('请至少添加一条明细', 400);
   }
   return items.map((it, idx) => {
     const materialId = Number(it.materialId);
     if (!materialId) throw new AppError(`第 ${idx + 1} 行请选择物料`, 400);
+    if (seen.has(materialId)) throw new AppError(`第 ${idx + 1} 行物料重复`, 400);
+    seen.add(materialId);
+    if (it.actualQuantity == null || String(it.actualQuantity).trim() === '') {
+      throw new AppError(`第 ${idx + 1} 行请填写实盘数量`, 400);
+    }
     const actualQuantity = Number(it.actualQuantity);
     if (!Number.isFinite(actualQuantity) || actualQuantity < 0) {
       throw new AppError(`第 ${idx + 1} 行实盘数量不能为负`, 400);
@@ -310,6 +316,18 @@ export function confirmAdjust(id, operatorId) {
       .all(Number(id));
     if (!items.length) throw new AppError('明细为空，无法确认', 400);
 
+    const seen = new Set();
+    for (const item of items) {
+      if (seen.has(item.material_id)) throw new AppError('盘点明细包含重复物料，请修正后确认', 400);
+      seen.add(item.material_id);
+      if (item.actual_quantity == null || !Number.isFinite(item.actual_quantity) || item.actual_quantity < 0) {
+        throw new AppError('盘点明细存在未填写或无效的实盘数量', 400);
+      }
+      if (getInventoryQty(item.material_id) !== item.book_quantity) {
+        throw new AppError(`物料 #${item.material_id} 的账面库存已变化，请重新核对账面和实盘数量`, 409);
+      }
+    }
+
     for (const it of items) {
       const diff = Number(it.actual_quantity) - Number(it.book_quantity);
       if (diff === 0) continue;
@@ -364,10 +382,11 @@ export function importAdjust(body, operatorId) {
   rows.forEach((row, idx) => {
     const code = String(row.materialCode || row.material_code || '').trim();
     // 数量列即实盘；也兼容 actualQuantity
-    const actual =
+    const rawActual =
       row.actualQuantity !== undefined && row.actualQuantity !== null && row.actualQuantity !== ''
-        ? Number(row.actualQuantity)
-        : Number(row.quantity);
+        ? row.actualQuantity
+        : row.quantity;
+    const actual = rawActual == null || String(rawActual).trim() === '' ? NaN : Number(rawActual);
 
     if (!code) {
       failed.push({ line: idx + 1, materialCode: code, message: '编码为空' });

@@ -1,4 +1,7 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
+import {useLocalDraft} from '../../workspace/useLocalDraft';
+import {usePageState} from '../../workspace/usePageState';
+import {pickFields} from '../../workspace/localState';
 import { useRef, useEffect, useState } from 'react';
 import {
   Button,
@@ -57,10 +60,10 @@ export default function PurchaseListPage() {
   const [loading, setLoading] = useState(false);
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [q, setQ] = useState('');
-  const [status, setStatus] = useState();
+  const [page, setPage] = usePageState('page',1);
+  const [pageSize, setPageSize] = usePageState('pageSize',20);
+  const [q, setQ] = usePageState('query','');
+  const [status, setStatus] = usePageState('status',undefined);
   const [requests, setRequests] = useState([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [createItems, setCreateItems] = useState([]);
@@ -73,6 +76,13 @@ export default function PurchaseListPage() {
   const [factoryName, setFactoryName] = useState('');
   const [suppliers, setSuppliers] = useState([]);
   const [saving, setSaving] = useState(false);
+  const clearCreateDraft=useLocalDraft({name:'purchase-create',enabled:canEdit,
+    value:createOpen ? {items:createItems.map(item=>pickFields(item,['key','materialId','materialCode','materialName','spec','package','quantity','unitPrice','remark'])),supplierId,supplierName,orderDate,expectDate,headerRemark,shipDest,factoryName} : null,
+    apply:draft=>{
+      setCreateItems(draft.items||[]);setSupplierId(draft.supplierId);setSupplierName(draft.supplierName||'');setOrderDate(draft.orderDate||todayText());
+      setExpectDate(draft.expectDate||'');setHeaderRemark(draft.headerRemark||'');setShipDest(draft.shipDest||'warehouse');setFactoryName(draft.factoryName||'');setCreateOpen(true);
+      fetchSuppliers({activeOnly:1}).then(data=>setSuppliers(data.list||[])).catch(()=>{});
+    }});
 
   useDataRefresh(['purchases'], () => load(), { protectDraft: false });
 
@@ -125,6 +135,7 @@ export default function PurchaseListPage() {
   }
 
   function closeCreate() {
+    clearCreateDraft(null);
     setCreateOpen(false);
     setCreateItems([]);
   }
@@ -338,7 +349,7 @@ export default function PurchaseListPage() {
       <Modal
         title="新建采购单"
         open={createOpen}
-        onCancel={closeCreate}
+        onCancel={async()=>{if(await clearCreateDraft.confirmDiscard())closeCreate();}}
         onOk={submitCreate}
         confirmLoading={saving}
         okText="建立采购单"

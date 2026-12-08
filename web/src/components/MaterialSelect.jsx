@@ -28,6 +28,7 @@ export default function MaterialSelect({
   category,
   placeholder = '搜索编码 / 型号 / 规格',
   compact = true,
+  knownCode,
 }) {
   const [options, setOptions] = useState([]);
   const [fetching, setFetching] = useState(false);
@@ -65,7 +66,7 @@ export default function MaterialSelect({
   }
 
   useEffect(() => {
-    if (!value) return undefined;
+    if (!value || (compact && knownCode)) return undefined;
     let cancelled = false;
     (async () => {
       try {
@@ -82,7 +83,7 @@ export default function MaterialSelect({
     return () => {
       cancelled = true;
     };
-  }, [value]);
+  }, [value, compact, knownCode]);
 
   return (
     <Select
@@ -93,6 +94,7 @@ export default function MaterialSelect({
       placeholder={placeholder}
       filterOption={false}
       optionLabelProp={compact ? 'code' : 'label'}
+      labelRender={compact && knownCode ? () => knownCode : undefined}
       popupMatchSelectWidth={false}
       listHeight={360}
       optionRender={(ori) => {

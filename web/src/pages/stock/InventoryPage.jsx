@@ -1,9 +1,14 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
+import BatchArchives from '../../components/BatchArchives';
+import {usePageState} from '../../workspace/usePageState';
 import { useRef, useEffect, useState } from 'react';
 import {
   Button,
   Drawer,
   Input,
+  InputNumber,
+  Modal,
+  Checkbox,
   Select,
   Space,
   Switch,
@@ -13,6 +18,7 @@ import {
   message,
 } from 'antd';
 import Table from '../../components/StickyTable';
+import { request } from '../../api/client';
 import {
   SearchOutlined,
   PlusOutlined,
@@ -69,9 +75,9 @@ export default function InventoryPage() {
   const [importingAdjust, setImportingAdjust] = useState(false);
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [filters, setFilters] = useState({
+  const [page, setPage] = usePageState('page',1);
+  const [pageSize, setPageSize] = usePageState('pageSize',20);
+  const [filters, setFilters] = usePageState('filters',{
     q: searchParams.get('q') || '',
     category: undefined,
     spec: undefined,
@@ -94,6 +100,32 @@ export default function InventoryPage() {
     brandFilter: undefined,
     supplierFilter: undefined,
   });
+  const [freezeDialog, setFreezeDialog] = useState(null);
+  const [freezeBusy, setFreezeBusy] = useState(false);
+
+  async function saveFreeze() {
+    const { batch, action, whole, quantity, reason } = freezeDialog;
+    setFreezeBusy(true);
+    try {
+      await request(`/api/inventory/batches/${batch.id}/freeze`, {
+        method: 'POST',
+        body: JSON.stringify({ action, whole, quantity, reason,
+          expectedFrozenQty: batch.frozenQty, expectedRemainingQty: batch.remainingQty }),
+      });
+      setFreezeDialog(null);
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setFreezeBusy(false);
+    }
+  }
+
+  async function showFreezeHistory(batch) {
+    try {
+      const history = await request(`/api/inventory/batches/${batch.id}/freeze`);
+      setFreezeDialog({ batch, history });
+    } catch (error) { message.error(error.message); }
+  }
   const [txnDrawer, setTxnDrawer] = useState({
     open: false,
     material: null,
@@ -363,6 +395,8 @@ export default function InventoryPage() {
       width: 90,
       render: (v) => Number(v) || 0,
     },
+    { title: '冻结库存', dataIndex: 'frozenQty', width: 95 },
+    { title: '未冻结', dataIndex: 'unfrozenQty', width: 95 },
     {
       title: '可用库存',
       dataIndex: 'availableQty',
@@ -481,6 +515,13 @@ export default function InventoryPage() {
     { title: '入库日期', dataIndex: 'inboundDate', width: 110 },
     { title: '入库数量', dataIndex: 'inboundQty', width: 90 },
     { title: '剩余数量', dataIndex: 'remainingQty', width: 90, render: (v) => <strong>{v}</strong> },
+    { title: '冻结', dataIndex: 'frozenQty', width: 80 },
+    { title: '未冻结', dataIndex: 'unfrozenQty', width: 85 },
+    { title: '批次冻结', width: 175, render: (_, batch) => <Space wrap>
+      {canEdit && batch.freezeAvailable && batch.unfrozenQty > 0 && <Button size="small" onClick={() => setFreezeDialog({ batch, action: 'freeze', whole: true, reason: '' })}>冻结</Button>}
+      {canEdit && batch.frozenQty > 0 && <Button size="small" onClick={() => setFreezeDialog({ batch, action: 'unfreeze', whole: false, reason: '' })}>解冻</Button>}
+      {batch.freezeAvailable && <Button size="small" onClick={() => showFreezeHistory(batch)}>记录</Button>}
+    </Space> },
     {
       title: '库位',
       dataIndex: 'locationRemark',
@@ -585,10 +626,11 @@ export default function InventoryPage() {
             库存总览
           </Title>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-            只显示当前数量大于 0 的物料。账面库存是实物账，锁定是生产单占用参考（不扣账、不限制出库），可用 = 账面 − 未关闭单锁定。表头可勾选筛选。
+            只显示当前数量大于 0 的物料。账面库存是实物账，锁定是生产单占用参考（不扣账、不限制出库），可用 = 账面 − 冻结 − 未关闭单锁定。表头可勾选筛选。
           </Paragraph>
         </div>
         <Space>
+          <BatchArchives/>
           {canEdit ? (
             <Button icon={<EnvironmentOutlined />} onClick={() => setLocationUpdateOpen(true)}>
               库位更新
@@ -754,6 +796,27 @@ export default function InventoryPage() {
           locale={{ emptyText: hasBatchDrawerFilter ? '无匹配批次' : '暂无批次' }}
         />
       </Drawer>
+      <Modal open={batchDrawer.open && !!freezeDialog}
+        title={freezeDialog?.history ? '批次冻结记录' : freezeDialog?.action === 'freeze' ? '冻结批次' : '解冻批次'}
+        footer={freezeDialog?.history ? null : undefined}
+        confirmLoading={freezeBusy}
+        okButtonProps={{ disabled: !freezeDialog?.reason?.trim() || (!freezeDialog?.whole && !(freezeDialog?.quantity > 0)) }}
+        onCancel={() => { if (!freezeBusy) setFreezeDialog(null); }} onOk={saveFreeze}>
+        {freezeDialog && <p>批次 {freezeDialog.batch.lotNo} · 账面 {freezeDialog.batch.remainingQty} · 冻结 {freezeDialog.batch.frozenQty}</p>}
+        {freezeDialog?.history ? (
+          freezeDialog.history.length ? freezeDialog.history.map(event => <p key={event.id}>
+            {event.created_at} · {event.action === 'freeze' ? '冻结' : '解冻'} {event.quantity} · {event.before_qty} → {event.after_qty} · 操作人 #{event.operator_id} · {event.reason}
+          </p>) : <p>暂无冻结记录</p>
+        ) : freezeDialog && <Space direction="vertical" style={{width:'100%'}}>
+          {freezeDialog.action === 'freeze' && <Checkbox checked={freezeDialog.whole}
+            onChange={event => setFreezeDialog(current => ({ ...current, whole: event.target.checked }))}>整批冻结</Checkbox>}
+          {!freezeDialog.whole && <InputNumber aria-label="冻结或解冻数量" min={0} value={freezeDialog.quantity}
+            max={freezeDialog.action === 'freeze' ? freezeDialog.batch.unfrozenQty : freezeDialog.batch.frozenQty}
+            onChange={quantity => setFreezeDialog(current => ({ ...current, quantity }))}/>}
+          <Input.TextArea placeholder="填写操作原因" maxLength={500} value={freezeDialog.reason}
+            onChange={event => setFreezeDialog(current => ({ ...current, reason: event.target.value }))}/>
+        </Space>}
+      </Modal>
 
       <Drawer
         title={

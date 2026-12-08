@@ -1,0 +1,6 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><title>外协参考订单隔离验收</title><body>正在进入临时测试库（5193，非正式库）…<script type="module">
+try {
+ const response=await fetch('/__planning_session');if(!response.ok)throw Error('请先运行 subcontractPlanning.manual.mjs');
+ const {token}=await response.json();localStorage.setItem('smt_inventory_token',token);location.replace('/subcontract/orders');
+}catch(error){document.body.textContent=error.message;}
+</script></body></html>

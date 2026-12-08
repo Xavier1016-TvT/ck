@@ -473,7 +473,7 @@ export function computeMatch(workOrderId) {
     const available = mid ? lockMaps.available[mid] || 0 : 0;
     const issuedQty = mid ? issuedMap[mid] || 0 : 0;
     const remainingNeed = Math.max(0, required - issuedQty);
-    const availableForThis = available + locked;
+    const availableForThis = Math.max(0, (lockMaps.unfrozen?.[mid] || 0) - lockedByOthers);
     const shortageQty = unmatched ? remainingNeed : Math.max(0, remainingNeed - availableForThis);
     const prepStatus = linePrepStatus(required, availableForThis, issuedQty, unmatched);
     summary.total += 1;
@@ -492,6 +492,7 @@ export function computeMatch(workOrderId) {
       bookQty: book,
       kittedQty,
       availableQty: available,
+      availableForThis,
       lockedQty: locked,
       lockedByOthersQty: lockedByOthers,
       issuedQty,

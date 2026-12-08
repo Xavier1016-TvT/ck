@@ -1,3 +1,4 @@
+import { batchFreezeAvailable } from '../db/batchFreezeSchema.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { nextBizNo } from './sequenceService.js';
@@ -196,6 +197,7 @@ export function applyOutboundFifo({
   const rows = db
     .prepare(
       `SELECT b.id, b.lot_no, b.remaining_qty,
+              ${batchFreezeAvailable(db) ? 'b.frozen_qty' : '0'} AS frozen_qty,
               ${INBOUND_REMARK_SQL} AS inbound_remark,
               ii.brand AS inbound_brand
        FROM inventory_batches b
@@ -221,6 +223,10 @@ export function applyOutboundFifo({
   // Optional candidate policy only; FIFO ordering and allocation remain unchanged.
   if (eligibleBatchIds) batches = batches.filter((b) => eligibleBatchIds.includes(b.id));
 
+  const usable = batches.reduce((sum, batch) => sum + (batch.remaining_qty - batch.frozen_qty), 0);
+  if (usable < needQty && batches.some(batch => batch.frozen_qty > 0)) {
+    throw new AppError(`排除冻结数量后批次余额不足，可扣 ${usable}，需扣 ${needQty}`, 400);
+  }
   let left = needQty;
   const allocs = [];
   const updateBatch = db.prepare(
@@ -236,10 +242,11 @@ export function applyOutboundFifo({
 
   for (const batch of batches) {
     if (left <= 0) break;
-    const avail = Number(batch.remaining_qty);
+    const batchBefore = Number(batch.remaining_qty);
+    const avail = batchBefore - batch.frozen_qty;
+    if (avail <= 0) continue;
     const take = Math.min(avail, left);
-    const batchBefore = avail;
-    const batchAfter = avail - take;
+    const batchAfter = take === avail ? batch.frozen_qty : batchBefore - take;
     updateBatch.run(batchAfter, batchAfter === 0 ? 'closed' : 'open', batch.id);
 
     const alloc = {
@@ -323,14 +330,14 @@ export function applyOutboundFromBatch({
   const mid = Number(materialId);
   const batch = db
     .prepare(
-      `SELECT id, material_id, lot_no, remaining_qty FROM inventory_batches WHERE id = ?`
+      `SELECT id, material_id, lot_no, remaining_qty, ${batchFreezeAvailable(db) ? 'frozen_qty' : '0'} AS frozen_qty FROM inventory_batches WHERE id = ?`
     )
     .get(bid);
   if (!batch) throw new AppError('批次不存在', 400);
   if (Number(batch.material_id) !== mid) {
     throw new AppError('所选批次不属于该物料', 400);
   }
-  const avail = Number(batch.remaining_qty);
+  const avail = Number(batch.remaining_qty) - batch.frozen_qty;
   if (avail < needQty) {
     throw new AppError(
       `批次 ${batch.lot_no} 剩余不足：当前 ${avail}，出库 ${needQty}`,
@@ -343,8 +350,8 @@ export function applyOutboundFromBatch({
     throw new AppError(`库存不足，当前 ${before}，本次需出库 ${needQty}`, 400);
   }
 
-  const batchBefore = avail;
-  const batchAfter = avail - needQty;
+  const batchBefore = Number(batch.remaining_qty);
+  const batchAfter = needQty === avail ? batch.frozen_qty : batchBefore - needQty;
   db.prepare(
     `UPDATE inventory_batches SET
        remaining_qty = ?, status = ?, updated_at = datetime('now', 'localtime')
@@ -587,6 +594,9 @@ export function listBatchesByMaterial(materialId, { includeClosed = false } = {}
     inboundDate: r.inbound_date,
     inboundQty: r.inbound_qty,
     remainingQty: r.remaining_qty,
+    freezeAvailable: r.frozen_qty != null,
+    frozenQty: r.frozen_qty ?? 0,
+    unfrozenQty: r.remaining_qty - (r.frozen_qty ?? 0),
     inboundItemId: r.inbound_item_id,
     inboundRemark: r.inbound_remark || null,
     inboundSupplier: r.inbound_supplier || null,
@@ -604,17 +614,21 @@ export function listAllocsByOutboundItemIds(itemIds) {
   if (!itemIds?.length) return [];
   const db = getDb();
   const placeholders = itemIds.map(() => '?').join(',');
+  const sequenceByItem = new Map();
   return db
     .prepare(
-      `SELECT a.*, b.lot_no, b.inbound_date
+      `SELECT a.*, b.lot_no, b.inbound_date, ii.brand AS inbound_brand
        FROM outbound_batch_allocs a
-       JOIN inventory_batches b ON b.id = a.batch_id
+       LEFT JOIN inventory_batches b ON b.id = a.batch_id
+       LEFT JOIN inbound_items ii ON ii.id = b.inbound_item_id
        WHERE a.outbound_item_id IN (${placeholders})
        ORDER BY a.id ASC`
     )
     .all(...itemIds.map(Number))
     .map((r) => ({
       id: r.id,
+      sequence: sequenceByItem.set(r.outbound_item_id, (sequenceByItem.get(r.outbound_item_id) || 0) + 1).get(r.outbound_item_id),
+      brand: r.inbound_brand || null,
       outboundItemId: r.outbound_item_id,
       batchId: r.batch_id,
       lotNo: r.lot_no,

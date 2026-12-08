@@ -1,4 +1,6 @@
 import looseMaterialsRouter from './looseMaterials.js';
+import batchArchivesRouter from './batchArchives.js';
+import subcontractRouter from './subcontract.js';
 import { Router } from 'express';
 import healthRouter from './health.js';
 import metaRouter from './meta.js';
@@ -23,6 +25,8 @@ import workbenchRouter from './workbench.js';
 import searchRouter from './search.js';
 
 const router = Router();
+router.use('/batch-archives',batchArchivesRouter);
+router.use('/subcontract',subcontractRouter);
 router.use('/loose-materials', looseMaterialsRouter);
 
 router.use('/health', healthRouter);

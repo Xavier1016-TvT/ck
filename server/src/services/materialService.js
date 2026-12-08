@@ -580,14 +580,13 @@ export function checkMaterialCode(body = {}) {
   };
 }
 
-export function listMaterials(query = {}) {
-  const db = getDb();
+export function listMaterials(query = {}, db = getDb()) {
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(200, Math.max(1, Number(query.pageSize) || 50));
   const offset = (page - 1) * pageSize;
   const sort = String(query.sort || 'code').toLowerCase();
 
-  const where = [];
+  const where = [query.archive === 'inactive' ? 'm.status = 0' : 'm.status = 1'];
   const params = [];
 
   const keyword = String(query.q || query.keyword || '').trim();
@@ -840,11 +839,10 @@ export function updateMaterialKnowledge(id, body = {}) {
   return getMaterialById(mid);
 }
 
-export function createMaterial(body) {
+export function prepareMaterialCreation(body, db) {
   const data = normalizePayload(body, { partial: false });
   validateMaterialData(data, { requireAll: true });
 
-  const db = getDb();
   const exists = db
     .prepare('SELECT id FROM materials WHERE UPPER(material_code) = UPPER(?)')
     .get(data.material_code);
@@ -863,45 +861,59 @@ export function createMaterial(body) {
     });
   }
 
-  assertNoDuplicateContent(data, { force: !!body.forceConfirm });
-
-  db.exec('BEGIN');
-  try {
-    const result = db
-      .prepare(
-        `INSERT INTO materials (
-          material_code, material_name, spec, package, category, subcategory,
-          unit, manufacturer, func_type, mpn, min_stock, remark, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
-      )
-      .run(
-        data.material_code,
-        data.material_name,
-        data.spec ?? null,
-        data.package ?? null,
-        data.category,
-        data.subcategory ?? null,
-        data.unit || 'PCS',
-        data.manufacturer ?? null,
-        data.func_type ?? null,
-        data.mpn ?? null,
-        data.min_stock ?? 0,
-        data.remark ?? null
-      );
-
-    const materialId = Number(result.lastInsertRowid);
-    db.prepare(`INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`).run(materialId);
-    db.prepare(
-      `INSERT INTO material_knowledge (material_id, description, alternate_parts, notes, applications)
-       VALUES (?, '', '', '', '')`
-    ).run(materialId);
-
-    db.exec('COMMIT');
-    return getMaterialById(materialId);
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+  if (correctionAvailable(db) && db.prepare('SELECT 1 FROM material_code_registry WHERE code=? COLLATE NOCASE').get(data.material_code)) {
+    throw new AppError('编码已被当前或历史物料永久占用', 409);
   }
+  return data;
+}
+
+export function insertMaterial(db, data) {
+  const result = db
+    .prepare(
+      `INSERT INTO materials (
+        material_code, material_name, spec, package, category, subcategory,
+        unit, manufacturer, func_type, mpn, min_stock, remark, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+    )
+    .run(
+      data.material_code,
+      data.material_name,
+      data.spec ?? null,
+      data.package ?? null,
+      data.category,
+      data.subcategory ?? null,
+      data.unit || 'PCS',
+      data.manufacturer ?? null,
+      data.func_type ?? null,
+      data.mpn ?? null,
+      data.min_stock ?? 0,
+      data.remark ?? null
+    );
+
+  const materialId = Number(result.lastInsertRowid);
+  db.prepare(`INSERT INTO inventory (material_id, quantity) VALUES (?, 0)`).run(materialId);
+  db.prepare(
+    `INSERT INTO material_knowledge (material_id, description, alternate_parts, notes, applications)
+     VALUES (?, '', '', '', '')`
+  ).run(materialId);
+
+  return materialId;
+}
+
+export function createMaterial(body) {
+  const db = getDb();
+  const data = prepareMaterialCreation(body, db);
+  assertNoDuplicateContent(data, { force: !!body.forceConfirm });
+  db.exec("BEGIN");
+  let materialId;
+  try {
+    materialId = insertMaterial(db, data);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return getMaterialById(materialId);
 }
 
 export function updateMaterial(id, body) {

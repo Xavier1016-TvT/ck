@@ -175,6 +175,7 @@ const HEADER_HINTS = [
   '位号',
   'designator',
   'comment',
+  'description',
   'footprint',
   'partnumber',
 ];
@@ -189,7 +190,7 @@ function cellText(v) {
  * 自动找表头行（支持第 1 行是文件名/标题，第 2 行才是表头）
  * 标准表头：编码 / 型号 / 规格 / 用量 / 位号
  */
-function readBomSheetRows(sheet) {
+export function readBomSheetRows(sheet) {
   const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false });
   let headerRowIndex = 0;
   let bestScore = 0;
@@ -257,7 +258,7 @@ function pickBomQtyRaw(row) {
  * - 用量 = 位号个数（有位号时强制以此为准；不是生产需求量）
  * 兼容旧 Altium：Comment→型号，Footprint→规格
  */
-function parseBomItems(rows) {
+export function parseBomItems(rows) {
   return rows
     .map((raw, idx) => {
       const r = normalizeRow(raw);
@@ -288,7 +289,10 @@ function parseBomItems(rows) {
 
       const pkg =
         pick(r, ['规格', '封装', '封装形式', 'Footprint', 'Package', 'package']) ||
-        pickLoose(r, ['Footprint', 'Package', '封装形式', '封装']);
+        pickLoose(r, ['Footprint', 'Package', '封装形式', '封装']) ||
+        // Description is a fallback only; existing explicit specifications and
+        // footprints retain their established priority.
+        String(Object.entries(r).find(([key]) => cellText(key) === 'description')?.[1] ?? '').trim();
 
       const brand = pickLoose(r, ['品牌', '厂家', '制造商', 'Manufacturer', 'brand', '厂商']);
       const designator = pickLoose(r, ['位号', 'Designator', 'designator', 'RefDes']);
@@ -330,6 +334,11 @@ function parseBomItems(rows) {
       };
     })
     .filter(Boolean);
+}
+
+export function parseBomMatrix(matrix) {
+  const parsed = readBomSheetRows(XLSX.utils.aoa_to_sheet(matrix));
+  return { headerRowIndex: parsed.headerRowIndex, items: parseBomItems(parsed.rows) };
 }
 
 function fileToBase64(file) {

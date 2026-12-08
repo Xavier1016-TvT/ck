@@ -1,0 +1,7 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><title>外协仓库隔离验收</title><body>正在进入隔离测试系统（5192，非正式库）…<script type="module">
+try {
+  const response=await fetch('/__subcontract_test_session');
+  if(!response.ok)throw Error('请先运行外协仓库隔离验收脚本');
+  const {token}=await response.json();localStorage.setItem('smt_inventory_token',token);location.replace('/subcontract/factories');
+}catch(error){document.body.textContent=error.message;}
+</script></body></html>

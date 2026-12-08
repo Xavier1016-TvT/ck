@@ -2,6 +2,9 @@ import { Router } from 'express';
 import { ok } from '../utils/response.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import * as adjustService from '../services/adjustService.js';
+import { listInventory } from '../services/stockQueryService.js';
+import { getDb } from '../db/index.js';
+import { AppError } from '../utils/AppError.js';
 
 const router = Router();
 router.use(authenticate);
@@ -22,6 +25,29 @@ router.post('/import', authorize('admin', 'warehouse'), (req, res, next) => {
   } catch (err) {
     return next(err);
   }
+});
+
+router.get('/material-candidates', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, listInventory(req.query, { all: req.query.all === '1' }));
+  } catch (err) { return next(err); }
+});
+
+router.post('/material-snapshot', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    const ids = req.body?.materialIds;
+    if (!Array.isArray(ids) || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+      throw new AppError('请选择有效物料', 400);
+    }
+    const find = getDb().prepare(`SELECT m.id AS materialId, m.material_code AS materialCode,
+      m.material_name AS materialName, m.spec, m.package, COALESCE(i.quantity,0) AS quantity
+      FROM materials m LEFT JOIN inventory i ON i.material_id=m.id WHERE m.id=? AND m.status=1`);
+    return ok(res, [...new Set(ids)].map(id => {
+      const row = find.get(id);
+      if (!row) throw new AppError(`物料 #${id} 不存在或已停用`, 400);
+      return row;
+    }));
+  } catch (err) { return next(err); }
 });
 
 router.get('/:id', (req, res, next) => {

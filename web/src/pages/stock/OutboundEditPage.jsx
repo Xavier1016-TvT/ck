@@ -1,5 +1,7 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard } from '../../workspace/WorkspaceContext';
+import {useFormLocalDraft} from '../../workspace/useFormLocalDraft';
+import {documentRevision} from '../../workspace/localState';
 import { useEffect, useRef, useState } from 'react';
 import {
   Button,
@@ -30,7 +32,7 @@ import { openStockSimilarAlert } from '../../components/SimilarMaterialAlert';
 const { Title, Text } = Typography;
 
 function batchMetaFromList(batches) {
-  const list = batches.filter((b) => Number(b.remainingQty) > 0);
+  const list = batches.filter((b) => Number(b.unfrozenQty ?? b.remainingQty) > 0);
   const options = (field) => [...new Set(list.map((b) => String(b[field] || '').trim()).filter(Boolean))].map((value) => ({ value, label: value }));
   return { batches: list, brandOptions: options('inboundBrand'), supplierOptions: options('inboundSupplier'),
     remarkOptions: [{ value: '默认', label: '默认（无品牌/特殊备注）' }, ...options('inboundRemark').filter((o) => o.value !== '默认')] };
@@ -76,6 +78,15 @@ export default function OutboundEditPage() {
   const rowsRef = useRef(items);
   rowsRef.current = items;
   const [stockRefreshError, setStockRefreshError] = useState(false);
+  const [serverRevision,setServerRevision]=useState(isNew?'new':null);
+  const clearLocalDraft=useFormLocalDraft({name:'outbound',form,fields:['outboundType','department','expressNo','warehouseRemark','orderName'],
+    rows:items,setRows:setItems,rowFields:['key','materialId','materialCode','materialName','spec','package','quantity','selectionMode','selectionBrand','selectionSupplier','selectionRemark','batchId','brand','remark','refInboundItemId','refOutboundItemId'],
+    ready:draftReady&&serverRevision!==null,enabled:canEdit&&!readonly,serverRevision,
+    restoreRows:rows=>Promise.all(rows.map(async row=>{
+      const data=row.materialId ? await fetchMaterialBatches(row.materialId) : {list:[]};
+      const list=data.list||[];
+      return {...emptyRow(row.key),...batchMetaFromList(list),currentQty:list.reduce((sum,batch)=>sum+Number(batch.unfrozenQty ?? batch.remainingQty ?? 0),0),...row};
+    })) });
 
   useDataRefresh(['inventory'], async (canApply) => {
     const ids = [...new Set(rowsRef.current.map((row) => row.materialId).filter(Boolean))];
@@ -83,7 +94,7 @@ export default function OutboundEditPage() {
       const entries = await Promise.all(ids.map(async (mid) => {
         const data = await fetchMaterialBatches(mid);
         const list = data.list || [];
-        return [mid, { ...batchMetaFromList(list), currentQty: list.reduce((n, batch) => n + Number(batch.remainingQty || 0), 0) }];
+        return [mid, { ...batchMetaFromList(list), currentQty: list.reduce((n, batch) => n + Number(batch.unfrozenQty ?? batch.remainingQty ?? 0), 0) }];
       }));
       if (!canApply()) return false;
       const stocks = new Map(entries);
@@ -97,7 +108,7 @@ export default function OutboundEditPage() {
 
   function availableForRow(row) {
     if (row.currentQty == null) return null;
-    return row.selectionMode === 'restricted' ? matchingBatches(row).reduce((sum, b) => sum + Number(b.remainingQty), 0) : row.currentQty;
+    return row.selectionMode === 'restricted' ? matchingBatches(row).reduce((sum, b) => sum + Number(b.unfrozenQty ?? b.remainingQty), 0) : row.currentQty;
   }
   function shortageForRow(row) {
     const available = availableForRow(row);
@@ -110,7 +121,7 @@ export default function OutboundEditPage() {
       const data = await fetchMaterialBatches(materialId);
       const list = data.list || [];
       const meta = batchMetaFromList(list);
-      const currentQty = list.reduce((sum, b) => sum + Number(b.remainingQty || 0), 0);
+      const currentQty = list.reduce((sum, b) => sum + Number(b.unfrozenQty ?? b.remainingQty ?? 0), 0);
       return { ...meta, currentQty };
     } catch {
       return { ...batchMetaFromList([]), currentQty: 0 };
@@ -118,6 +129,7 @@ export default function OutboundEditPage() {
   }
 
   useEffect(() => {
+    let alive=true;
     setDraftReady(false);
     if (isNew) {
       const materialId = searchParams.get('materialId');
@@ -126,6 +138,7 @@ export default function OutboundEditPage() {
       const mid = materialId ? Number(materialId) : undefined;
       if (mid) {
         loadBatchOptions(mid).then((meta) => {
+          if(!alive)return;
           setItems([
             {
               ...emptyRow(1),
@@ -133,14 +146,15 @@ export default function OutboundEditPage() {
               ...meta,
             },
           ]);
-        });
+        }).finally(()=>{if(alive)setDraftReady(true);});
       } else {
         setItems([emptyRow(1)]);
+        setDraftReady(true);
       }
-      setDraftReady(true);
-      return;
+      return ()=>{alive=false;};
     }
-    loadOrder();
+    loadOrder(()=>alive);
+    return ()=>{alive=false;};
   }, [id]);
   useDataRefresh([`outbounds:${id}`], (canApply) => loadOrder(canApply, true), { enabled: !isNew && draftReady && !saving });
 
@@ -174,6 +188,7 @@ export default function OutboundEditPage() {
           })
         );
         if (!canApply()) return false;
+        setServerRevision(documentRevision(data));
         form.setFieldsValue({
           outboundType: data.outboundType,
           department: data.department,
@@ -196,6 +211,7 @@ export default function OutboundEditPage() {
         setItems(mapped);
         const flat = [];
         (data.items || []).forEach((it) => {
+          if (data.status === 'confirmed' && !it.batchAllocs?.length) flat.push({ key: `${it.id}-unrecorded`, materialCode: it.materialCode, spec: it.spec, package: it.package, lotNo: '批次未记录' });
           (it.batchAllocs || []).forEach((a) => {
             flat.push({
               key: `${it.id}-${a.id}`,
@@ -204,6 +220,8 @@ export default function OutboundEditPage() {
               spec: it.spec || '',
               package: it.package || '',
               lotNo: a.lotNo,
+              brand: a.brand,
+              sequence: a.sequence,
               inboundDate: a.inboundDate,
               quantity: a.quantity,
               beforeQty: a.beforeQty,
@@ -298,12 +316,14 @@ export default function OutboundEditPage() {
         message.success('已保存草稿');
       }
       markSaved();
+      clearLocalDraft();
       navigate(`/outbounds/${order.id}`, { replace: true });
       setOrderNo(order.orderNo);
       setReadonly(order.status !== 'draft');
       if (andConfirm || order.status !== 'draft') {
         const flat = [];
         (order.items || []).forEach((it) => {
+          if (order.status === 'confirmed' && !it.batchAllocs?.length) flat.push({ key: `${it.id}-unrecorded`, materialCode: it.materialCode, spec: it.spec, package: it.package, lotNo: '批次未记录' });
           (it.batchAllocs || []).forEach((a) => {
             flat.push({
               key: `${it.id}-${a.id}`,
@@ -312,6 +332,8 @@ export default function OutboundEditPage() {
               spec: it.spec || '',
               package: it.package || '',
               lotNo: a.lotNo,
+              brand: a.brand,
+              sequence: a.sequence,
               inboundDate: a.inboundDate,
               quantity: a.quantity,
               beforeQty: a.beforeQty,
@@ -530,14 +552,16 @@ export default function OutboundEditPage() {
               { title: '编码', dataIndex: 'materialCode', width: 120, render: (v) => v || '-' },
               { title: '型号', dataIndex: 'spec', ellipsis: true, render: (v) => v || '-' },
               { title: '规格', dataIndex: 'package', width: 120, ellipsis: true, render: (v) => v || '-' },
-              { title: '批次号', dataIndex: 'lotNo', width: 140 },
+              { title: '实际扣减顺序', dataIndex: 'sequence', width: 110 },
+              { title: '品牌', dataIndex: 'brand', width: 110, render: (v) => v || '—' },
+              { title: '批次号', dataIndex: 'lotNo', width: 140, render: (v) => v || '—' },
               { title: '扣减数量', dataIndex: 'quantity', width: 100 },
               { title: '扣减前剩余', dataIndex: 'beforeQty', width: 110 },
               { title: '扣减后剩余', dataIndex: 'afterQty', width: 110 },
             ]}
           />
         </div>
-      ) : null}
+      ) : readonly ? <Text>批次未记录</Text> : null}
     </div>
   );
 }

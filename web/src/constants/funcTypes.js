@@ -7,6 +7,11 @@ export const FUNC_OPTIONS_BY_SUB = {
     { value: 'MCU', label: 'MCU' },
     { value: '运放', label: '运放' },
     { value: 'EEPROM', label: 'EEPROM' },
+    { value: 'NOR FLASH', label: 'NOR FLASH' },
+    { value: 'NAND FLASH', label: 'NAND FLASH' },
+    { value: 'SRAM', label: 'SRAM' },
+    { value: 'DRAM', label: 'DRAM' },
+    { value: '其他 IC', label: '其他 IC' },
   ],
   二极管: [
     { value: 'LED', label: 'LED' },
@@ -22,7 +27,7 @@ export function funcOptionsFor(subcategory) {
 }
 
 export function funcPlaceholder(subcategory) {
-  if (subcategory === 'IC') return 'LDO / DC-DC / 电流计';
+  if (subcategory === 'IC') return '选择 IC 功能类型';
   if (subcategory === '二极管') return '如 LED';
   return '可选，库存可搜';
 }

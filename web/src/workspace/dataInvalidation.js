@@ -19,7 +19,9 @@ export function mutationTopics(path, method = 'GET', result = {}, body = {}) {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) return [];
   const parts = path.split('?')[0].split('/').filter(Boolean);
   const [, resource, rawId, ...rest] = parts;
+  if (resource === 'subcontract') return rest.includes('preview') ? [] : ['subcontract'];
   if (parts[0] !== 'api') return [];
+  if (resource === 'adjusts' && rawId === 'material-snapshot') return [];
   if (rest.includes('correction-preview')) return [];
   if (['match-preview', 'suggest-code', 'check-code', 'check-similar'].includes(rawId)
       || (resource === 'materials' && rawId === 'confusion' && rest[0] === 'lookup')) return [];

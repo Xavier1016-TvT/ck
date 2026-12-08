@@ -1,5 +1,7 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard } from '../../workspace/WorkspaceContext';
+import {useFormLocalDraft} from '../../workspace/useFormLocalDraft';
+import {documentRevision} from '../../workspace/localState';
 import { useEffect, useState } from 'react';
 import {
   Button,
@@ -59,11 +61,16 @@ export default function InboundEditPage() {
   const [orderTimes, setOrderTimes] = useState(null);
   const [draftReady, setDraftReady] = useState(false);
   const [dataRevision, setDataRevision] = useState(0);
+  const [serverRevision,setServerRevision]=useState(isNew?'new':null);
+  const clearLocalDraft=useFormLocalDraft({name:'inbound',form,fields:['inboundType','warehouseRemark'],
+    rows:items,setRows:setItems,rowFields:['key','materialId','materialCode','materialName','spec','package','quantity','supplierName','brand','expressNo','locationRemark','remark'],
+    ready:draftReady&&serverRevision!==null,enabled:canEdit&&!readonly,serverRevision});
   const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: `${id}:${dataRevision}`,
     values: items.map((row) => [row.materialId, row.quantity, row.supplierName, row.brand, row.expressNo, row.locationRemark, row.remark]),
   });
 
   useEffect(() => {
+    let alive=true;
     setDraftReady(false);
     if (isNew) {
       const materialId = searchParams.get('materialId');
@@ -77,7 +84,8 @@ export default function InboundEditPage() {
       setDraftReady(true);
       return;
     }
-    loadOrder();
+    loadOrder(()=>alive);
+    return ()=>{alive=false;};
   }, [id]);
   useDataRefresh([`inbounds:${id}`], (canApply) => loadOrder(canApply, true), { enabled: !isNew && draftReady && !saving });
 
@@ -86,6 +94,7 @@ export default function InboundEditPage() {
     return fetchInbound(id)
       .then((data) => {
         if (!canApply()) return false;
+        setServerRevision(documentRevision(data));
         form.setFieldsValue({
           inboundType: data.inboundType,
           warehouseRemark: data.warehouseRemark,
@@ -172,6 +181,7 @@ export default function InboundEditPage() {
         message.success('已保存草稿');
       }
       markSaved();
+      clearLocalDraft();
       navigate(`/inbounds/${order.id}`, { replace: true });
       if (!andConfirm) {
         setOrderNo(order.orderNo);
@@ -337,6 +347,7 @@ export default function InboundEditPage() {
         </div>
         <Space>
           <Button onClick={() => navigate('/inbounds')}>返回</Button>
+          <BatchArchives/>
           {!readonly ? (
             <>
               <Button loading={saving} onClick={() => save(false)}>
@@ -393,3 +404,4 @@ export default function InboundEditPage() {
     </div>
   );
 }
+import BatchArchives from '../../components/BatchArchives';

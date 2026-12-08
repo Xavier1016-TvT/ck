@@ -1,3 +1,4 @@
+import MaterialArchiveCorrectionModal from './MaterialArchiveCorrectionModal';
 import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard, useWorkspaceActive } from '../../workspace/WorkspaceContext';
 import { useRef, useEffect, useMemo, useState } from 'react';
@@ -33,6 +34,7 @@ import {
 } from '../../api/materials';
 import { fetchCategories } from '../../api/meta';
 import { useAuth } from '../../auth/AuthContext';
+import { request } from '../../api/client';
 import { packOptionsForSubcategory } from '../../constants/materialCodePack';
 import {
   normalizeFilterValues,
@@ -86,6 +88,33 @@ function mapImportRow(row) {
 
 export default function MaterialListPage() {
   const { user } = useAuth();
+  const [archiveCorrection, setArchiveCorrection] = useState(null);
+  const [inactiveArchive, setInactiveArchive] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeSource, setMergeSource] = useState('');
+  const [mergeTarget, setMergeTarget] = useState('');
+  const [mergeReason, setMergeReason] = useState('');
+  const [mergePreview, setMergePreview] = useState(null);
+  const [mergeBusy, setMergeBusy] = useState(false);
+  async function submitMerge(apply) {
+    setMergeBusy(true);
+    try {
+      const data = await request('/api/materials/' + (apply ? 'merge' : 'merge-preview'), {
+        method: 'POST',
+        body: JSON.stringify({ source: mergeSource.trim(), targetId: mergeTarget.trim(),
+          reason: mergeReason, token: mergePreview?.token }),
+      });
+      if (apply) {
+        setMergeOpen(false);
+        setMergePreview(null);
+        message.success('物料已合并');
+        void loadData();
+      } else setMergePreview(data);
+    } catch (error) {
+      setMergePreview(null);
+      message.error(error.message);
+    } finally { setMergeBusy(false); }
+  }
   const [searchParams, setSearchParams] = useSearchParams();
   const canEdit = user?.role === 'admin' || user?.role === 'warehouse';
 
@@ -207,6 +236,7 @@ export default function MaterialListPage() {
         page: p,
         pageSize: ps,
         q: f.q,
+        archive: (next.inactiveArchive ?? inactiveArchive) ? "inactive" : undefined,
         category: f.category,
         spec: f.spec,
         package: f.package,
@@ -477,9 +507,9 @@ export default function MaterialListPage() {
       width: 160,
       ellipsis: true,
       render: (v, record) => (
-        <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openArchive(record)}>
+        <Space><Button type="link" size="small" style={{ padding: 0 }} onClick={() => openArchive(record)}>
           {v}
-        </Button>
+        </Button>{inactiveArchive && <Button type="link" size="small" onClick={() => setArchiveCorrection({historyId:record.id})}>纠正记录</Button>}</Space>
       ),
     },
     {
@@ -563,6 +593,13 @@ export default function MaterialListPage() {
           物料档案
         </Title>
         <Space>
+          {user?.role === 'admin' && <>
+            <Button onClick={() => setArchiveCorrection({})}>物料档案纠正</Button>
+            <Button onClick={() => { setInactiveArchive(!inactiveArchive); loadData({page:1,inactiveArchive:!inactiveArchive}); }}>
+              {inactiveArchive ? '启用档案' : '停用档案'}
+            </Button>
+            <Button onClick={() => setMergeOpen(true)}>物料合并</Button>
+          </>}
           <Button icon={<ReloadOutlined />} onClick={() => loadData()}>
             刷新
           </Button>
@@ -775,6 +812,28 @@ export default function MaterialListPage() {
         </Form>
       </Modal>
 
+      {archiveCorrection && <MaterialArchiveCorrectionModal historyId={archiveCorrection.historyId}
+        onClose={() => setArchiveCorrection(null)} onSaved={() => { setArchiveCorrection(null); loadData(); }} />}
+      <Modal open={mergeOpen} title="物料合并" width={820} onCancel={() => { if (!mergeBusy) setMergeOpen(false); }}
+        onOk={() => submitMerge(true)} okText="确认合并" confirmLoading={mergeBusy}
+        okButtonProps={{ danger: true, disabled: !mergePreview || !!mergePreview.blockers.length || !mergeReason.trim() }}>
+        <Space wrap>
+          <Input placeholder="原物料编码" value={mergeSource} disabled={mergeBusy}
+            onChange={e => { setMergeSource(e.target.value); setMergePreview(null); }} />
+          <Input placeholder="目标物料编码" value={mergeTarget} disabled={mergeBusy}
+            onChange={e => { setMergeTarget(e.target.value); setMergePreview(null); }} />
+          <Button disabled={mergeBusy || !mergeSource.trim() || !mergeTarget.trim()} onClick={() => submitMerge(false)}>预览</Button>
+        </Space>
+        <Input.TextArea placeholder="合并原因" value={mergeReason} onChange={e => setMergeReason(e.target.value)} />
+        {mergePreview && <>
+          {[['原物料',mergePreview.source,mergePreview.from],['目标物料',mergePreview.target,mergePreview.to]].map(([label,material,stock]) =>
+            <p key={label}>{label} {material.material_code} · 账面 {stock.book} · 批次 {stock.batches.length} · 冻结 {stock.frozen} · 软占用 {stock.locks.reduce((sum,row)=>sum+row.qty,0)}</p>)}
+          {mergePreview.blockers.map(text => <p key={text} style={{color:'red'}}>{text}</p>)}
+          <details><summary>引用明细（原 / 目标）</summary>
+            {mergePreview.references.map(row => <p key={row.table+'.'+row.column}>{row.table}.{row.column} · {row.from} / {row.to}</p>)}
+          </details>
+        </>}
+      </Modal>
       <MaterialArchiveModal
         open={archiveOpen}
         materialId={archiveId}

@@ -135,6 +135,7 @@ function mapOrder(row, items = [], allocsByItemId = {}, extras = {}) {
       remark: it.remark,
       currentQty: it.current_qty,
       batchAllocs: allocsByItemId[it.id] || [],
+      batchTraceStatus: row.status === 'confirmed' ? ((allocsByItemId[it.id] || []).length ? 'recorded' : 'unrecorded') : 'pending',
       ...readSelection(getDb(), it),
     })),
   };
@@ -294,6 +295,7 @@ export function listOutbounds(query = {}) {
     )
     .all(...params, pageSize, offset);
 
+  const actualAllocs = listAllocsByOutboundItemIds(rows.filter((r) => r.item_id).map((r) => r.item_id));
   return {
     list: rows.map((r) => {
       const itemCount = Number(r.item_count || 0);
@@ -316,6 +318,7 @@ export function listOutbounds(query = {}) {
         department: r.department,
         expressNo: r.express_no,
         brand: single ? r.brand : null,
+        batchAllocs: single ? actualAllocs.filter((a) => a.outboundItemId === r.item_id) : [],
         remark: single ? r.remark : null,
         batchId: single ? r.batch_id : null,
         refInboundOrderId: r.ref_inbound_order_id ?? null,
@@ -563,7 +566,7 @@ export function confirmOutbound(id, operatorId, { inTransaction } = {}) {
           const batches = listBatchesByMaterial(it.material_id);
           const eligible = selectOutboundBatches(batches, selection, it.batch_id);
           const total = batches.reduce((sum, b) => sum + Number(b.remainingQty), 0);
-          const available = eligible.reduce((sum, b) => sum + Number(b.remainingQty), 0);
+          const available = eligible.reduce((sum, b) => sum + Number(b.unfrozenQty), 0);
           if (available < it.quantity) throw new AppError(`总库存：${total}；符合指定条件：${available}；不足：${it.quantity - available}`, 400);
           eligibleBatchIds = eligible.map((b) => b.id);
         }

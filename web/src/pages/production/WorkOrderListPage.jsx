@@ -1,4 +1,8 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
+import {useLocalDraft} from '../../workspace/useLocalDraft';
+import {usePageState} from '../../workspace/usePageState';
+import {pickFields} from '../../workspace/localState';
+import dayjs from 'dayjs';
 import { useRef, useEffect, useState } from 'react';
 import {
   Button,
@@ -33,12 +37,12 @@ export default function WorkOrderListPage() {
   const [loading, setLoading] = useState(false);
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
-  const [q, setQ] = useState('');
-  const [status, setStatus] = useState(undefined);
-  const [smtFactory, setSmtFactory] = useState(undefined);
-  const [sort, setSort] = useState('due_date');
+  const [page, setPage] = usePageState('page',1);
+  const [pageSize, setPageSize] = usePageState('pageSize',50);
+  const [q, setQ] = usePageState('query','');
+  const [status, setStatus] = usePageState('status',undefined);
+  const [smtFactory, setSmtFactory] = usePageState('factory',undefined);
+  const [sort, setSort] = usePageState('sort','due_date');
   const [open, setOpen] = useState(false);
   const [products, setProducts] = useState([]);
   const [boms, setBoms] = useState([]);
@@ -47,6 +51,16 @@ export default function WorkOrderListPage() {
   const productId = Form.useWatch('productId', form);
   const selectedProduct = products.find((p) => p.id === productId);
   const isProject = selectedProduct?.kind === 'project';
+  const restoredProduct=useRef(null);
+  Form.useWatch(all=>all,{form,preserve:true});
+  const createFields=['productId','bomId','planQty','dueDate','customerProject','smtFactory','remark','items'];
+  const clearCreateDraft=useLocalDraft({name:'production-create',enabled:canEdit,
+    value:open ? pickFields(form.getFieldsValue(true),createFields) : null,
+    apply:async(draft,canApply)=>{
+      if(!products.length){const data=await fetchProducts({page:1,pageSize:200});if(!canApply())throw Error('Input changed');setProducts(data.list||[]);}
+      if(!canApply())throw Error('Input changed');
+      restoredProduct.current=draft.productId;form.setFieldsValue({...pickFields(draft,createFields),dueDate:draft.dueDate ? dayjs(draft.dueDate) : undefined});setOpen(true);
+    }});
 
   useDataRefresh(['production'], () => load(), { protectDraft: false });
 
@@ -102,12 +116,14 @@ export default function WorkOrderListPage() {
       return;
     }
     const p = products.find((x) => x.id === productId);
+    const preserveRestored=restoredProduct.current===productId;
+    restoredProduct.current=null;
     if (p?.kind === 'project') {
       setBoms([]);
       fetchProduct(productId)
         .then((d) => {
           setProjectDetail(d);
-          form.setFieldsValue({
+          if(!preserveRestored)form.setFieldsValue({
             items: (d.components || []).map((c) => ({
               assemblyId: c.assemblyId,
               planQty: undefined,
@@ -142,6 +158,7 @@ export default function WorkOrderListPage() {
         bomId: isProject ? undefined : values.bomId,
       });
       message.success('生产单已创建');
+      clearCreateDraft(null);
       setOpen(false);
       navigate(`/production/${created.id}`);
     } catch (e) {
@@ -254,7 +271,7 @@ export default function WorkOrderListPage() {
         columns={workOrderTableColumns()}
       />
 
-      <Modal title="新建生产订单" open={open} onOk={onCreate} onCancel={() => setOpen(false)} destroyOnHidden>
+      <Modal title="新建生产订单" open={open} onOk={onCreate} onCancel={async() => {if(await clearCreateDraft.confirmDiscard()){clearCreateDraft(null);setOpen(false);}}} destroyOnHidden>
         <Form form={form} layout="vertical">
           <Form.Item label="订单号">
             <Input disabled placeholder="AB + 日期 + 两位流水，保存后生成" />

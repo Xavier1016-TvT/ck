@@ -80,6 +80,6 @@ export function currentCode(db, materialId, fallback) {
 }
 export function findMaterialByCode(db, code) {
   const direct = db.prepare('SELECT * FROM materials WHERE material_code=? COLLATE NOCASE').get(String(code).trim());
-  if (direct || !correctionAvailable(db)) return direct;
-  return db.prepare('SELECT m.* FROM material_code_registry r JOIN materials m ON m.id=r.material_id WHERE r.code=? COLLATE NOCASE').get(String(code).trim());
+  if (direct || !correctionAvailable(db)) return direct?.status === 1 ? direct : undefined;
+  return db.prepare('SELECT m.* FROM material_code_registry r JOIN materials m ON m.id=r.material_id WHERE r.code=? COLLATE NOCASE AND m.status=1').get(String(code).trim());
 }

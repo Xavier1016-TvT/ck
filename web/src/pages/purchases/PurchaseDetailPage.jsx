@@ -1,5 +1,8 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard } from '../../workspace/WorkspaceContext';
+import {useFormLocalDraft} from '../../workspace/useFormLocalDraft';
+import {useLocalDraft} from '../../workspace/useLocalDraft';
+import {documentRevision} from '../../workspace/localState';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Button,
@@ -55,6 +58,13 @@ export default function PurchaseDetailPage() {
   const [itemDraft, setItemDraft] = useState([]);
   const [saving, setSaving] = useState(false);
   const [draftVersion, setDraftVersion] = useState(0);
+  const clearHeaderDraft=useFormLocalDraft({name:'purchase-header',form,fields:['supplierName','orderDate','expectDate','remark','shipDest','factoryName'],
+    rows:itemDraft,setRows:setItemDraft,rowFields:['id','key','materialId','quantity','unitPrice','remark'],ready:!!po,enabled:canEdit&&po?.status!=='done'&&!po?.cancelled,
+    serverRevision:documentRevision(po),restoreRows:rows=>rows.map(row=>({...itemDraft.find(item=>item.id===row.id),...row}))});
+  Form.useWatch(all=>all,{form:receiptForm,preserve:true});
+  const clearReceiptDraft=useLocalDraft({name:'purchase-receipt',ready:!!po,enabled:canEdit&&po?.status!=='done'&&!po?.cancelled,
+    serverRevision:documentRevision(po),value:{form:receiptForm.getFieldsValue(['deliveryNoteNo','remark','expressNo']),quantities:receiptQty},
+    apply:draft=>{receiptForm.setFieldsValue(draft.form);setReceiptQty(draft.quantities||{});}});
   const markHeaderSaved = useDraftGuard({ form, values: itemDraft, ready: !!po, enabled: canEdit, resetKey: draftVersion });
   useDraftGuard({ form: receiptForm, values: receiptQty, ready: !!po, enabled: canEdit, resetKey: draftVersion });
 
@@ -87,6 +97,7 @@ export default function PurchaseDetailPage() {
       });
       setReceiptQty(next);
       setDraftVersion((v) => v + 1);
+      return data;
     } catch (e) {
       message.error(e.message || '加载失败');
       return false;
@@ -94,7 +105,9 @@ export default function PurchaseDetailPage() {
   }
 
   useEffect(() => {
-    load();
+    let alive=true;
+    load(()=>alive);
+    return ()=>{alive=false;};
   }, [id]);
 
   const totals = useMemo(() => {
@@ -132,6 +145,7 @@ export default function PurchaseDetailPage() {
       })
     );
     markHeaderSaved();
+    clearHeaderDraft();
   }
 
   return (
@@ -452,7 +466,8 @@ export default function PurchaseDetailPage() {
                     : '已登记到货（直发外协厂，不入公司仓库）。'
                 );
                 receiptForm.resetFields();
-                await load();
+                const fresh=await load();
+                if(fresh)clearReceiptDraft({form:{},quantities:Object.fromEntries((fresh.items||[]).map(item=>[item.id,item.pendingQty>0?item.pendingQty:null]))});
               } catch (e) {
                 message.error(e.message || '登记失败');
               }

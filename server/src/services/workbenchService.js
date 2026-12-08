@@ -166,8 +166,7 @@ function analyzePrepShortages() {
     if (!(remaining > 0)) continue;
 
     const locked = maps.lockedByWo?.[materialId]?.[workOrderId] || 0;
-    const available = maps.available?.[materialId] || 0;
-    const availableForThis = available + locked;
+    const availableForThis = Math.max(0, (maps.unfrozen?.[materialId] || 0) - Math.max(0, (maps.locked?.[materialId] || 0) - locked));
     const shortage = Math.max(0, remaining - availableForThis);
     const po = purchaseCache[workOrderId][materialId] || {};
     const orderedPo = Number(po.orderedQty) || 0;

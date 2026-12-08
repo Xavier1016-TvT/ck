@@ -1,11 +1,14 @@
 import { useDataRefresh } from '../../workspace/useDataRefresh';
 import { useDraftGuard } from '../../workspace/WorkspaceContext';
+import {useFormLocalDraft} from '../../workspace/useFormLocalDraft';
+import {documentRevision} from '../../workspace/localState';
 import { useEffect, useState } from 'react';
 import {
   Button,
   Form,
   Input,
   InputNumber,
+  Modal,
   Select,
   Space,
   Typography,
@@ -14,13 +17,13 @@ import {
 import { PlusOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
 import MaterialSelect from '../../components/MaterialSelect';
+import AdjustMaterialPicker, { fetchCountSnapshot } from '../../components/AdjustMaterialPicker';
 import LocationRemarkInput from '../../components/LocationRemarkInput';
 import Table from '../../components/StickyTable';
 import {
   confirmAdjust,
   createAdjust,
   fetchAdjust,
-  fetchInventory,
   updateAdjust,
 } from '../../api/stock';
 import { useAuth } from '../../auth/AuthContext';
@@ -43,29 +46,36 @@ export default function AdjustEditPage() {
       spec: '',
       package: '',
       bookQuantity: 0,
-      actualQuantity: 0,
+      actualQuantity: null,
       locationRemark: '',
       remark: '',
     },
   ]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [readonly, setReadonly] = useState(false);
   const [orderNo, setOrderNo] = useState('');
   const [draftReady, setDraftReady] = useState(false);
   const [dataRevision, setDataRevision] = useState(0);
+  const [serverRevision,setServerRevision]=useState(isNew?'new':null);
+  const clearLocalDraft=useFormLocalDraft({name:'adjust',form,fields:['adjustType','reason','warehouseRemark'],rows:items,setRows:setItems,
+    rowFields:['key','materialId','materialCode','materialName','spec','package','bookQuantity','actualQuantity','locationRemark','remark'],
+    ready:draftReady&&serverRevision!==null,enabled:canEdit&&!readonly,serverRevision});
   const markSaved = useDraftGuard({ form, ready: draftReady, enabled: canEdit && !readonly, resetKey: `${id}:${dataRevision}`,
     values: items.map((row) => [row.materialId, row.bookQuantity, row.actualQuantity, row.locationRemark, row.remark]),
   });
 
   useEffect(() => {
+    let alive=true;
     setDraftReady(false);
     if (isNew) {
       form.setFieldsValue({ adjustType: 'inventory_check' });
       setDraftReady(true);
       return;
     }
-    loadOrder();
+    loadOrder(()=>alive);
+    return ()=>{alive=false;};
   }, [id]);
   useDataRefresh([`adjusts:${id}`], (canApply) => loadOrder(canApply, true), { enabled: !isNew && draftReady && !saving });
 
@@ -74,6 +84,7 @@ export default function AdjustEditPage() {
     return fetchAdjust(id)
       .then((data) => {
         if (!canApply()) return false;
+        setServerRevision(documentRevision(data));
         form.setFieldsValue({
           adjustType: data.adjustType,
           reason: data.reason,
@@ -104,36 +115,62 @@ export default function AdjustEditPage() {
   }
 
 
-  async function handleMaterialChange(index, materialId, material) {
-    let book = 0;
-    if (materialId && material?.materialCode) {
-      try {
-        const inv = await fetchInventory({ q: material.materialCode, page: 1, pageSize: 5 });
-        const hit = (inv.list || []).find((x) => x.materialId === materialId);
-        book = hit ? Number(hit.quantity) : 0;
-      } catch {
-        book = 0;
+  async function handleMaterialChange(index, materialId) {
+    const original = items[index];
+    if (!materialId || original.materialId === materialId) return;
+    try {
+      const [row] = await fetchCountSnapshot([Number(materialId)]);
+      setItems(current => {
+        if (current.some(item => item.key !== original.key && item.materialId === row.materialId)) {
+          message.warning('该物料已在盘点单中');
+          return current;
+        }
+        return current.map(item => item === original
+          ? { ...item, ...row, bookQuantity: row.quantity, actualQuantity: null }
+          : item);
+      });
+    } catch (error) { message.error(error.message); }
+  }
+
+  function addMaterials(rows) {
+    setItems(current => {
+      const seen = new Set(current.map(row => row.materialId));
+      const added = [];
+      for (const row of rows) {
+        if (seen.has(row.materialId)) continue;
+        seen.add(row.materialId);
+        added.push({ ...row, key: crypto.randomUUID(), bookQuantity: row.quantity, actualQuantity: null });
       }
-    }
-    const next = [...items];
-    next[index] = {
-      ...next[index],
-      materialId,
-      materialCode: material?.materialCode || '',
-      spec: material?.spec || '',
-      package: material?.package || '',
-      brand: material?.brand || '',
-      materialName: material?.materialName || material?.subcategory || '',
-      bookQuantity: book,
-      actualQuantity: book,
-    };
-    setItems(next);
+      return added.length ? [...current.filter(row => row.materialId || row.remark || row.locationRemark), ...added] : current;
+    });
+    setPickerOpen(false);
+  }
+
+  function refreshBookQuantities() {
+    Modal.confirm({
+      title: '重新核对盘点账面',
+      content: '更新为当前整仓账面数量。原实盘数会保留，请按同一盘点时点重新核对后再确认。',
+      onOk: async () => {
+        const ids = [...new Set(items.map(row => row.materialId).filter(Boolean))];
+        const latest = new Map((await fetchCountSnapshot(ids)).map(row => [row.materialId, row.quantity]));
+        setItems(current => current.map(row => latest.has(row.materialId)
+          ? { ...row, bookQuantity: latest.get(row.materialId) } : row));
+      },
+    });
   }
 
   async function save(andConfirm = false) {
     const values = await form.validateFields();
     if (!items.length || items.some((it) => !it.materialId)) {
       message.warning('请完善明细');
+      return;
+    }
+    if (items.some(it => it.actualQuantity == null || String(it.actualQuantity).trim() === '')) {
+      message.warning('请填写所有实盘数量。未盘完的明细可在本地暂存');
+      return;
+    }
+    if (items.some(it => it.bookQuantity == null)) {
+      message.warning('请重新核对账面数量');
       return;
     }
     if (andConfirm) {
@@ -165,12 +202,17 @@ export default function AdjustEditPage() {
       if (isNew) order = await createAdjust(payload);
       else order = await updateAdjust(id, payload);
       if (andConfirm) {
-        order = await confirmAdjust(order.id);
-        message.success('已确认调整');
+        try {
+          order = await confirmAdjust(order.id);
+          message.success('已确认调整');
+        } catch (error) {
+          message.error(error.message);
+        }
       } else {
         message.success('已保存草稿');
       }
       markSaved();
+      clearLocalDraft();
       navigate(`/adjusts/${order.id}`, { replace: true });
       setOrderNo(order.orderNo);
       setReadonly(order.status !== 'draft');
@@ -192,6 +234,7 @@ export default function AdjustEditPage() {
             render: (v, row, index) => (
               <MaterialSelect
                 value={v}
+                knownCode={row.materialCode}
                 onChange={(mid, material) => handleMaterialChange(index, mid, material)}
               />
             ),
@@ -247,6 +290,7 @@ export default function AdjustEditPage() {
       title: '差额',
       width: 100,
       render: (_, row) => {
+        if (row.actualQuantity == null || row.bookQuantity == null) return '—';
         const diff = Number(row.actualQuantity || 0) - Number(row.bookQuantity || 0);
         return (
           <span style={{ color: diff === 0 ? undefined : diff > 0 ? 'green' : 'red' }}>
@@ -321,8 +365,11 @@ export default function AdjustEditPage() {
         </div>
         <Space>
           <Button onClick={() => navigate('/adjusts')}>返回</Button>
-          {!readonly ? (
+          <BatchArchives/>
+          {!readonly && canEdit ? (
             <>
+              <Button disabled={loading || saving} onClick={() => setPickerOpen(true)}>批量加入</Button>
+              <Button disabled={loading || saving} onClick={refreshBookQuantities}>重新核对账面</Button>
               <Button loading={saving} onClick={() => save(false)}>
                 保存草稿
               </Button>
@@ -333,6 +380,8 @@ export default function AdjustEditPage() {
           ) : null}
         </Space>
       </Space>
+      {pickerOpen && <AdjustMaterialPicker onClose={() => setPickerOpen(false)} onAdd={addMaterials} />}
+      <p>当前按整仓数量盘点，请核对该物料所有库位。账面含冻结库存，未填写实盘的明细仅保存在本地草稿。</p>
 
        <Form name={`adjust-${id}`} form={form} layout="inline" style={{ marginBottom: 16 }} disabled={readonly || loading}>
         <Form.Item name="adjustType" label="类型" rules={[{ required: true }]}>
@@ -377,7 +426,7 @@ export default function AdjustEditPage() {
                         spec: '',
                         package: '',
                         bookQuantity: 0,
-                        actualQuantity: 0,
+                        actualQuantity: null,
                         locationRemark: '',
                         remark: '',
                       },
@@ -392,3 +441,4 @@ export default function AdjustEditPage() {
     </div>
   );
 }
+import BatchArchives from '../../components/BatchArchives';

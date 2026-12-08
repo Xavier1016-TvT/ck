@@ -1,3 +1,4 @@
+import { frozenTotalSql } from './batchFreezeService.js';
 import { getDb } from '../db/index.js';
 import { AppError } from '../utils/AppError.js';
 import { isDnpSnapshotRow } from '../constants/bomDnp.js';
@@ -107,8 +108,15 @@ export function lockedQtyForWo(workOrderId, materialId) {
 }
 
 /** 可用库存 = 账面 − 所有未关闭生产单的锁定。锁定不扣账面。 */
+export function unfrozenQty(materialId) {
+  const db = getDb();
+  const expression = frozenTotalSql(db, '?');
+  const frozen = expression === '0' ? 0 : db.prepare(`SELECT ${expression} AS q`).get(materialId).q;
+  return Math.max(0, bookQty(materialId) - frozen);
+}
+
 export function availableQty(materialId) {
-  return Math.max(0, bookQty(materialId) - totalOpenLockedQty(materialId));
+  return Math.max(0, unfrozenQty(materialId) - totalOpenLockedQty(materialId));
 }
 
 export function inventoryLockView(materialId) {
@@ -117,20 +125,21 @@ export function inventoryLockView(materialId) {
   return {
     bookQty: book,
     lockedQty: locked,
-    availableQty: Math.max(0, book - locked),
+    unfrozenQty: unfrozenQty(materialId),
+    availableQty: availableQty(materialId),
   };
 }
 
-export function loadLockMaps(materialIds = []) {
+export function loadLockMaps(materialIds = [], db = null) {
   const ids = [...new Set((materialIds || []).filter(Boolean).map(Number))];
   if (!ids.length) {
     return { book: {}, locked: {}, available: {} };
   }
-  const db = getDb();
+  db ||= getDb();
   const ph = ids.map(() => '?').join(',');
   const bookRows = db
     .prepare(
-      `SELECT material_id, IFNULL(quantity, 0) AS q FROM inventory WHERE material_id IN (${ph})`
+      `SELECT i.material_id, IFNULL(quantity, 0) AS q, ${frozenTotalSql(db, 'i.material_id')} AS frozen FROM inventory i WHERE material_id IN (${ph})`
     )
     .all(...ids);
   const lockRows = db
@@ -142,9 +151,13 @@ export function loadLockMaps(materialIds = []) {
     )
     .all(...ids);
   const book = {};
+  const unfrozen = {};
   const lockedByMat = {};
   const lockedByWo = {};
-  for (const r of bookRows) book[Number(r.material_id)] = qty(r.q);
+  for (const r of bookRows) {
+    book[r.material_id] = qty(r.q);
+    unfrozen[r.material_id] = Math.max(0, qty(r.q) - r.frozen);
+  }
   for (const id of ids) {
     if (book[id] == null) book[id] = 0;
     lockedByMat[id] = 0;
@@ -159,9 +172,9 @@ export function loadLockMaps(materialIds = []) {
   }
   const available = {};
   for (const id of ids) {
-    available[id] = Math.max(0, (book[id] || 0) - (lockedByMat[id] || 0));
+    available[id] = Math.max(0, (unfrozen[id] || 0) - (lockedByMat[id] || 0));
   }
-  return { book, locked: lockedByMat, available, lockedByWo };
+  return { book, unfrozen, locked: lockedByMat, available, lockedByWo };
 }
 
 function demandMap(workOrderId) {
@@ -248,7 +261,8 @@ function lineView(workOrderId, materialId, requiredQty, maps, issued) {
   const available = maps.available[mid] || 0;
   const issuedQty = issued[mid] || 0;
   const remainingNeed = Math.max(0, pos(requiredQty) - issuedQty);
-  const shortageQty = Math.max(0, remainingNeed - locked);
+  const availableForThis = Math.max(0, (maps.unfrozen[mid] || 0) - lockedByOthers);
+  const shortageQty = Math.max(0, remainingNeed - availableForThis);
   return {
     bookQty: book,
     availableQty: available,
@@ -257,7 +271,8 @@ function lineView(workOrderId, materialId, requiredQty, maps, issued) {
     issuedQty,
     remainingNeed,
     shortageQty,
-    canSendQty: Math.min(remainingNeed, book),
+    availableForThis,
+    canSendQty: Math.min(remainingNeed, availableForThis),
   };
 }
 
@@ -381,7 +396,7 @@ export function saveLocks(workOrderId, body = {}, operatorId, { inTransaction } 
       const current = lockedQtyForWo(workOrderId, materialId);
       const delta = nextQty - current;
       if (Math.abs(delta) <= 1e-9) continue;
-      const availForThis = bookQty(materialId) - totalOpenLockedQty(materialId, workOrderId);
+      const availForThis = unfrozenQty(materialId) - totalOpenLockedQty(materialId, workOrderId);
       if (nextQty > availForThis + 1e-9) {
         warnings.push({
           materialId,

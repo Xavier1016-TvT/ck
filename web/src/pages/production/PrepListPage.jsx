@@ -324,7 +324,7 @@ export default function PrepListPage() {
         package: r.package,
         bomQty: r.bomQty,
         bookQty: r.bookQty ?? r.stockQty,
-        availableQty: (Number(r.availableQty) || 0) + (Number(r.lockedQty) || 0),
+        availableQty: Number(r.availableForThis) || 0,
         lockedQty: Number(r.lockedQty) || 0,
         qty: Number(r.lockedQty) || 0,
       }));
@@ -432,8 +432,7 @@ export default function PrepListPage() {
       const shortage = Math.max(
         0,
         (Number(r.remainingNeed) || Number(r.bomQty) || 0) -
-          (Number(r.availableQty) || 0) -
-          (Number(r.lockedQty) || 0)
+          (Number(r.availableForThis) || 0)
       );
       const ok = await openPurchaseQtyConfirm({
         materialCode: r.materialCode,

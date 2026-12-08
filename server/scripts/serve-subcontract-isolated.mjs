@@ -1,0 +1,36 @@
+// Local acceptance server only: reuse an existing outputs/ database, never migrate.
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {randomUUID} from 'node:crypto';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+const supplied=process.argv.find(a=>a.startsWith('--db='))?.slice(5);
+if(!supplied)throw Error('必须明确指定隔离数据库');
+const file=fs.realpathSync(path.resolve(root,supplied));
+const allowed=fs.realpathSync(path.join(root,'outputs'))+path.sep;
+if(!file.toLowerCase().startsWith(allowed.toLowerCase())||!fs.statSync(file).isFile())throw Error('只允许使用当前项目outputs内的现有隔离副本');
+const port=Number(process.argv.find(a=>a.startsWith('--port='))?.slice(7)||5200);
+if(!Number.isInteger(port)||port<1024||port>65535)throw Error('无效端口');
+if(!fs.existsSync(path.join(root,'web/dist/index.html')))throw Error('缺少前端构建，停止启动');
+process.env.DB_PATH=file;
+process.env.DB_OPEN_EXISTING_ONLY='1';
+process.env.SUBCONTRACT_MODE='comparison';
+process.env.JWT_SECRET=randomUUID();
+const {initDatabase,closeDatabase}=await import('../src/db/index.js');
+const db=initDatabase();
+const {documentLinksAvailable}=await import('../src/db/subcontractDocumentLinksSchema.js');
+if(!documentLinksAvailable(db))throw Error('隔离副本关联结构不完整，不会自动迁移');
+const actor=db.prepare("SELECT * FROM users WHERE role='admin' LIMIT 1").get();
+if(!actor)throw Error('隔离副本没有验收管理员');
+const {createApp}=await import('../src/app.js');
+const {signToken}=await import('../src/middleware/auth.js');
+const {default:express}=await import('express');
+const app=express();
+app.get('/__document_link_session',(_req,res)=>{
+ res.setHeader('Cache-Control','no-store');
+ res.type('html').send('<script>localStorage.setItem("smt_inventory_token",'+JSON.stringify(signToken(actor))+');location.replace("/subcontract/compare")</script>');
+});
+app.use(createApp());
+const server=app.listen(port,'127.0.0.1',()=>console.log(JSON.stringify({pid:process.pid,database:file,url:`http://127.0.0.1:${port}/__document_link_session`,automaticMigration:false})));
+server.on('error',e=>{console.error(e);closeDatabase();process.exit(1);});
+process.on('SIGINT',()=>server.close(()=>{closeDatabase();process.exit(0);}));

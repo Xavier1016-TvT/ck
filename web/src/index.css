@@ -112,3 +112,82 @@ body {
 .app-sticky-table .ant-table-sticky-scroll {
   z-index: 30;
 }
+
+/* Shared ERP shell: distinct navigation sections and readable work surfaces. */
+.erp-shell {
+  background: #f1f5fa;
+}
+.erp-shell > .ant-layout {
+  background: transparent;
+}
+.erp-shell .app-sider {
+  background: #fff;
+  box-shadow: 3px 0 16px rgba(32, 61, 95, .045);
+}
+.erp-shell .app-sider .ant-menu {
+  background: transparent;
+}
+.erp-shell .nav-section { --section-color: #247b86; --section-tint: #edf8f8; }
+.erp-shell .nav-section-archive { --section-color: #6553a4; --section-tint: #f3f0fb; }
+.erp-shell .nav-section-production { --section-color: #237b60; --section-tint: #eef8f3; }
+.erp-shell .nav-section-purchase { --section-color: #aa6419; --section-tint: #fff6e9; }
+.erp-shell .nav-section-subcontract { --section-color: #2a709a; --section-tint: #edf6fc; }
+.erp-shell .nav-section-stock { --section-color: #247b86; --section-tint: #edf8f8; }
+.erp-shell .nav-section > .ant-menu-submenu-title {
+  color: var(--section-color);
+  background: var(--section-tint);
+  font-weight: 600;
+  border-inline-start: 3px solid var(--section-color);
+  margin-top: 10px;
+}
+.erp-shell .app-sider .nav-section .ant-menu-item-selected {
+  background: var(--section-tint);
+  color: var(--section-color);
+  font-weight: 600;
+  box-shadow: inset 3px 0 var(--section-color);
+}
+.erp-shell .app-sider .ant-menu-sub { background: #fff !important; }
+.erp-shell .workspace-tabs {
+  padding: 6px 6px 0;
+  border-radius: 12px 12px 0 0;
+  background: #e9eff7;
+  border-bottom: 1px solid #dce5ef;
+}
+.erp-shell .workspace-tabs .ant-tabs-tab {
+  background: #f4f7fb;
+  border-color: #dfe7f1;
+  color: #52657c;
+}
+.erp-shell .workspace-tabs .ant-tabs-tab-active {
+  background: #fff !important;
+  box-shadow: inset 0 3px #2477b5;
+}
+.erp-shell .workspace-page {
+  padding: 16px;
+  background: #fff;
+  border: 1px solid #e2e9f2;
+  border-radius: 0 0 12px 12px;
+  box-shadow: 0 4px 18px rgba(35, 65, 99, .035);
+}
+.erp-shell .workspace-page h2,
+.erp-shell .workspace-page h3 {
+  color: #203e5b;
+}
+.erp-shell .workspace-page .ant-table-wrapper {
+  margin-top: 14px;
+}
+.erp-shell .workspace-page .ant-table-thead > tr > th {
+  background: #eef4fa;
+  color: #294a69;
+  border-bottom: 1px solid #d7e3ef;
+}
+.erp-shell .workspace-page .ant-table-tbody > tr:hover > td {
+  background: #f2f8fd;
+}
+.erp-shell .workspace-page .ant-input,
+.erp-shell .workspace-page .ant-select-selector {
+  border-color: #d5dfe9;
+}
+.erp-shell .workspace-page .ant-btn-primary {
+  box-shadow: 0 2px 4px rgba(25, 81, 123, .16);
+}

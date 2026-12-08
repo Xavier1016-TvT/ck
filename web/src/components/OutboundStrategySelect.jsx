@@ -9,7 +9,7 @@ export default function OutboundStrategySelect({ row, readonly, onChange }) {
   const fields = [
     ['selectionBrand', '品牌', row.brandOptions],
     ['selectionSupplier', '供应商', row.supplierOptions],
-    ['batchId', '批次', (row.batches || []).map((b) => ({ value: b.id, label: `${b.lotNo}（剩 ${b.remainingQty}）` }))],
+    ['batchId', '批次', (row.batches || []).map((b) => ({ value: b.id, label: `${b.lotNo}（可扣 ${b.unfrozenQty ?? b.remainingQty}）` }))],
     ['selectionRemark', '入库备注', row.remarkOptions],
   ];
   const selected = fields.filter(([field]) => row[field] != null && row[field] !== '');

@@ -68,7 +68,8 @@ try {
   const active = () => page.locator('.workspace-page:not([hidden])');
   const go = async (path) => {
     await page.evaluate((target) => window.testNavigate(target), path);
-    await page.waitForFunction((target) => location.pathname === target.split('?')[0] && document.querySelector('.workspace-page:not([hidden])'), path);
+    await page.waitForFunction((target) => location.pathname === target.split('?')[0] &&
+      [...document.querySelectorAll('[role=tab][aria-selected=true]')].some(el => el.id.endsWith('-tab-' + target.split('?')[0])), path);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   };
   const api = (name, ...args) => page.evaluate(async ({ name, args }) => { const stock = await import('/src/api/stock.js'); return stock[name](...args); }, { name, args });

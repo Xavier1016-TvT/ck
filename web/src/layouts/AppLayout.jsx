@@ -41,6 +41,7 @@ const roleLabel = {
 };
 
 function resolveSelected(pathname) {
+  if (pathname.startsWith('/subcontract')) return pathname;
   if (pathname.startsWith('/loose-materials')) return 'loose-materials-menu';
   if (pathname.startsWith('/materials')) return '/materials';
   if (pathname.startsWith('/users')) return '/users';
@@ -142,12 +143,14 @@ export default function AppLayout() {
   menuItems.push(
     {
       key: 'archive',
+      className: 'nav-section nav-section-archive',
       icon: <FolderOutlined />,
       label: '档案管理',
       children: archiveChildren,
     },
     {
       key: 'production-group',
+      className: 'nav-section nav-section-production',
       icon: <ToolOutlined />,
       label: '生产管理',
       children: [
@@ -173,6 +176,7 @@ export default function AppLayout() {
     },
     {
       key: 'purchases',
+      className: 'nav-section nav-section-purchase',
       icon: <ShoppingCartOutlined />,
       label: '采购管理',
       children: [
@@ -189,12 +193,24 @@ export default function AppLayout() {
       ],
     },
     {
+      key: 'subcontract-menu',
+      className: 'nav-section nav-section-subcontract',
+      label: '外协仓库',
+      children: [
+        {key:'/subcontract',label:'库存总览',onClick:()=>navigate('/subcontract')},
+        {key:'/subcontract/imports',label:'基准导入与记录',onClick:()=>navigate('/subcontract/imports')},
+        {key:'/subcontract/compare',label:'库存对照台',onClick:()=>navigate('/subcontract/compare')},
+        {key:'/subcontract/factories',label:'工厂管理',onClick:()=>navigate('/subcontract/factories')},
+      ],
+    },
+    {
       key: 'loose-materials-menu',
       label: '散料',
       onClick: () => navigate('/loose-materials'),
     },
     {
       key: 'stock',
+      className: 'nav-section nav-section-stock',
       icon: <AccountBookOutlined />,
       label: '库存业务',
       children: [
@@ -261,7 +277,7 @@ export default function AppLayout() {
   );
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
+    <Layout className="erp-shell" style={{ minHeight: '100vh' }}>
       <Sider
         collapsible
         collapsed={collapsed}

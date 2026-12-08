@@ -1,0 +1,14 @@
+import{Router}from'express';
+import{authenticate,authorize}from'../middleware/auth.js';
+import{ok}from'../utils/response.js';
+import * as service from '../services/batchArchiveService.js';
+const router=Router();router.use(authenticate);
+const handle=fn=>(req,res,next)=>{try{ok(res,fn(req));}catch(e){next(e);}};
+const write=authorize('admin','warehouse');
+router.get('/',handle(r=>service.listArchives(r.query)));
+router.get('/files/:id',(r,res,next)=>{try{const f=service.archiveFile(r.params.id);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.type(f.mime);res.setHeader('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(f.filename)}`);res.sendFile(f.full);}catch(e){next(e);}});
+router.delete('/files/:id',write,handle(r=>service.deleteArchiveFile(r.params.id,r.user.id)));
+router.get('/:id',handle(r=>service.archiveDetail(r.params.id)));
+router.patch('/:id',write,handle(r=>service.updateArchive(r.params.id,r.body,r.user.id)));
+router.post('/:id/files',write,handle(r=>service.uploadArchive(r.params.id,r.body,r.user.id)));
+export default router;

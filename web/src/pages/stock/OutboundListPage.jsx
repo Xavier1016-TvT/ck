@@ -150,13 +150,12 @@ const detailColumns = [
   { title: '型号', dataIndex: 'spec', width: 140, ellipsis: true, render: (v) => v || '-' },
   { title: '规格', dataIndex: 'package', width: 110, ellipsis: true, render: (v) => v || '-' },
   { title: '数量', dataIndex: 'quantity', width: 80 },
-  { title: '品牌', dataIndex: 'brand', width: 100, ellipsis: true, render: (v) => v || '-' },
+  { title: '品牌', width: 100, render: (_, row) => row.batchAllocs?.length > 1 ? `${row.batchAllocs.length} 个批次` : row.batchAllocs?.length === 1 ? row.batchAllocs[0].brand || '—' : row.batchTraceStatus === 'pending' ? '—' : '批次未记录' },
   {
     title: '批次',
-    dataIndex: 'batchLotNo',
     width: 130,
     ellipsis: true,
-    render: (v) => v || '-',
+    render: (_, row) => row.batchAllocs?.length > 1 ? `${row.batchAllocs.length} 个批次` : row.batchAllocs?.length === 1 ? row.batchAllocs[0].lotNo || '—' : row.batchTraceStatus === 'pending' ? '尚未扣减' : '批次未记录',
   },
   { title: '备注', dataIndex: 'remark', ellipsis: true, render: (v) => v || '-' },
 ];
@@ -442,7 +441,7 @@ export default function OutboundListPage() {
       dataIndex: 'brand',
       width: 100,
       ellipsis: true,
-      render: (v, row) => (row.itemCount > 1 ? '-' : v || '-'),
+      render: (_, row) => row.itemCount > 1 ? '—' : row.batchAllocs?.length > 1 ? `${row.batchAllocs.length} 个批次` : row.batchAllocs?.length === 1 ? row.batchAllocs[0].brand || '—' : row.status === 'confirmed' ? '批次未记录' : '—',
     },
     {
       title: '快递单号',
@@ -600,7 +599,7 @@ export default function OutboundListPage() {
         expandable={{
           expandedRowKeys,
           onExpand: (expanded, record) => setRowExpanded(record.id, expanded),
-          rowExpandable: (record) => record.itemCount > 1,
+          rowExpandable: (record) => record.itemCount > 0,
           expandedRowRender: (record) => {
             const detail = detailMap[record.id];
             if (!detail || detail.loading) {
@@ -618,6 +617,15 @@ export default function OutboundListPage() {
                 pagination={false}
                 columns={detailColumns}
                 dataSource={detail.items}
+                expandable={{
+                  rowExpandable: (item) => item.batchAllocs?.length > 1,
+                  expandedRowRender: (item) => <Table rowKey="id" size="small" sticky={false} pagination={false} dataSource={item.batchAllocs} columns={[
+                    { title: '实际扣减顺序', dataIndex: 'sequence' },
+                    { title: '品牌', dataIndex: 'brand', render: (v) => v || '—' },
+                    { title: '批次号', dataIndex: 'lotNo', render: (v) => v || '—' },
+                    { title: '实际出库数量', dataIndex: 'quantity' },
+                  ]} />,
+                }}
                 locale={{ emptyText: '暂无明细' }}
               />
             );

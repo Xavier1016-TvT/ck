@@ -21,8 +21,8 @@ function needPurchase(line) {
   if (line.unmatched || !line.materialId) return false;
   const remaining = pos(line.remainingNeed);
   const locked = pos(line.lockedQty);
-  const availableForThis = pos(line.availableQty) + locked;
-  return remaining > locked && remaining > availableForThis;
+  const availableForThis = pos(line.availableForThis ?? (pos(line.availableQty) + locked));
+  return remaining > availableForThis;
 }
 
 function loadItems(requestId) {
@@ -119,6 +119,7 @@ export function previewForWorkOrder(workOrderId) {
       bomQty: line.requiredQty,
       bookQty: line.bookQty,
       availableQty: line.availableQty,
+      availableForThis: line.availableForThis,
       lockedQty: line.lockedQty,
       issuedQty: line.issuedQty,
       remainingNeed: line.remainingNeed,

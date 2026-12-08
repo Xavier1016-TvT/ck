@@ -43,6 +43,9 @@ export function installMaterialCorrection(db) {
       BEGIN INSERT OR REPLACE INTO material_code_snapshots VALUES('${table}',NEW.id,NEW.material_id,${newCode}); END;`);
   }
   for (const [header, detail, fk] of [['inbound_orders','inbound_items','inbound_order_id'],['outbound_orders','outbound_items','outbound_order_id']]) {
+    const tables = db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name IN (?,?)").get(header, detail).n;
+    if (!tables) continue;
+    if (tables !== 2) throw new Error(`单据结构不完整：${header} / ${detail}`);
     db.exec(`CREATE TRIGGER IF NOT EXISTS mc_confirm_${header} AFTER UPDATE OF status ON ${header}
       WHEN OLD.status!='confirmed' AND NEW.status='confirmed'
       BEGIN UPDATE material_code_snapshots SET code=(SELECT material_code FROM materials WHERE id=material_code_snapshots.material_id)

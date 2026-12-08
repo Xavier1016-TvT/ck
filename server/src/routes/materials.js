@@ -1,13 +1,35 @@
+import { archiveCorrectionHistory, previewArchiveCorrection, applyArchiveCorrection } from '../services/materialArchiveCorrectionService.js';
 import { Router } from 'express';
+import { getDb } from '../db/index.js';
 import { ok } from '../utils/response.js';
 import { authenticate, authorize } from '../middleware/auth.js';
 import * as materialService from '../services/materialService.js';
 import * as confusionService from '../services/confusionService.js';
 import { correctionContext, previewCorrection, applyCorrection } from '../services/materialCorrectionService.js';
+import { previewMaterialMerge, applyMaterialMerge } from '../services/materialMergeService.js';
 
 const router = Router();
 
 router.use(authenticate);
+router.get('/:id/merge-history', (req, res, next) => {
+  try {
+    const db = getDb();
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='material_merges'").get()) return ok(res, []);
+    const hasReversals = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='material_merge_reversals'").get();
+    return ok(res, db.prepare(`SELECT x.source_id,x.target_id,x.operator_id,x.reason,x.created_at,
+      ${hasReversals ? 'r.created_at' : 'NULL'} AS reversed_at,
+      s.material_code AS source_code,t.material_code AS target_code
+      FROM material_merges x JOIN materials s ON s.id=x.source_id JOIN materials t ON t.id=x.target_id
+      ${hasReversals ? 'LEFT JOIN material_merge_reversals r ON r.source_id=x.source_id' : ''}
+      WHERE x.source_id=? OR x.target_id=?`).all(Number(req.params.id),Number(req.params.id)));
+  } catch (error) { return next(error); }
+});
+router.post('/merge-preview', authorize('admin'), (req, res, next) => {
+  try { return ok(res, previewMaterialMerge(req.body?.source, req.body?.targetId)); } catch (error) { return next(error); }
+});
+router.post('/merge', authorize('admin'), (req, res, next) => {
+  try { return ok(res, applyMaterialMerge(req.body?.source, req.body || {}, req.user.id)); } catch (error) { return next(error); }
+});
 router.get('/:id/correction', authorize('admin', 'warehouse'), (req, res, next) => {
   try { return ok(res, correctionContext(req.params.id)); } catch (e) { next(e); }
 });
@@ -18,10 +40,21 @@ router.post('/:id/correction', authorize('admin', 'warehouse'), (req, res, next)
   try { return ok(res, applyCorrection(req.params.id, req.body, req.user.id)); } catch (e) { next(e); }
 });
 
+router.get('/:id/archive-correction', authorize('admin'), (req, res, next) => {
+  try { return ok(res, archiveCorrectionHistory(req.params.id)); } catch (e) { next(e); }
+});
+router.post('/:id/archive-correction-preview', authorize('admin'), (req, res, next) => {
+  try { return ok(res, previewArchiveCorrection(req.params.id, req.body)); } catch (e) { next(e); }
+});
+router.post('/:id/archive-correction', authorize('admin'), (req, res, next) => {
+  try { return ok(res, applyArchiveCorrection(req.params.id, req.body, req.user.id)); } catch (e) { next(e); }
+});
+
 /** GET /api/materials */
 router.get('/', (req, res, next) => {
   try {
-    const data = materialService.listMaterials(req.query);
+    const archive = req.user.role === 'admin' ? req.query.archive : undefined;
+    const data = materialService.listMaterials({ ...req.query, archive });
     return ok(res, data);
   } catch (err) {
     return next(err);

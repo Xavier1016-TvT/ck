@@ -6,6 +6,9 @@ import { convertMaterialStock, listBatchesByMaterial } from '../services/invento
 import { listUpdatableBatches, updateBatchLocations } from '../services/locationUpdateService.js';
 import * as lockService from '../services/lockService.js';
 import { AppError } from '../utils/AppError.js';
+import { batchFreezeHistory, changeBatchFreeze } from '../services/batchFreezeService.js';
+import { batchFreezeAvailable } from '../db/batchFreezeSchema.js';
+import { getDb } from '../db/index.js';
 
 const router = Router();
 router.use(authenticate);
@@ -77,10 +80,22 @@ router.get('/:materialId/batches', (req, res, next) => {
     if (!materialId) throw new AppError('物料无效', 400);
     const includeClosed = String(req.query.includeClosed || '') === '1';
     const list = listBatchesByMaterial(materialId, { includeClosed });
-    return ok(res, { list, materialId });
+    return ok(res, { list, materialId, freezeAvailable: batchFreezeAvailable(getDb()) });
   } catch (err) {
     return next(err);
   }
+});
+
+router.get('/batches/:batchId/freeze', (req, res, next) => {
+  try {
+    return ok(res, batchFreezeHistory(Number(req.params.batchId)));
+  } catch (err) { return next(err); }
+});
+
+router.post('/batches/:batchId/freeze', authorize('admin', 'warehouse'), (req, res, next) => {
+  try {
+    return ok(res, changeBatchFreeze(Number(req.params.batchId), req.body || {}, req.user.id));
+  } catch (err) { return next(err); }
 });
 
 export default router;
